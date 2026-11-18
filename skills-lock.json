@@ -1,0 +1,53 @@
+{
+  "version": 2,
+  "skills": {
+    "web-design-guidelines": {
+      "source": "vercel-labs/agent-skills",
+      "commit": "1a2c79d4e6c4a2283dc2c614b6538cbe1ed5ca62",
+      "sourceType": "github",
+      "skillPath": "skills/web-design-guidelines/SKILL.md",
+      "computedHash": "4f68ae07187fb0d1fb78c88b503d089da4cf5a9d9625d1f2e425b1590bf96d92",
+      "installMode": "copy"
+    },
+    "web-perf": {
+      "source": "cloudflare/skills",
+      "commit": "5108325ecceabc899c761e07aa617b09c02445ee",
+      "sourceType": "github",
+      "skillPath": "skills/web-perf/SKILL.md",
+      "computedHash": "2716bf9bfafe4d8407b55c5213a143aea248686c4af92f8b43fc35327eaae41d",
+      "installMode": "copy"
+    },
+    "web-search": {
+      "source": "101-skills/superpowers",
+      "commit": "becc25649700d5457772a00e5143e28ccf9e5afa",
+      "sourceType": "github",
+      "skillPath": "tools/llm/web-search/SKILL.md",
+      "computedHash": "96410c683758788759a62abb23c03ba2925d0901202d0048512c6a5c35e53b1c",
+      "installMode": "copy"
+    },
+    "webapp-testing": {
+      "source": "anthropics/skills",
+      "commit": "e4bb5d960d87126ff3b3a8af1a104b7db67560ba",
+      "sourceType": "github",
+      "skillPath": "skills/webapp-testing/SKILL.md",
+      "computedHash": "48cd9a742a59250edec6db89cf081ef5465f365e2133f6d6c5e29c380b754b7d",
+      "installMode": "copy"
+    },
+    "webgpu": {
+      "source": "cazala/webgpu-skill",
+      "commit": "e4398058672173cf596379a816bb99fdb67c71b8",
+      "sourceType": "github",
+      "skillPath": "SKILL.md",
+      "computedHash": "69c13b553b20978ae683a6fcf5895e425de662463d52bcba9aaa6e7cf5559d60",
+      "installMode": "copy"
+    },
+    "webgpu-specs": {
+      "source": "gfx-rs/wgpu",
+      "commit": "96aaa484995eaef0dcd94381fda8f34a0ba77bd0",
+      "sourceType": "github",
+      "skillPath": ".agents/skills/webgpu-specs/SKILL.md",
+      "computedHash": "0187bcfb9dbf2998062ed7c2ae8665d09248d3a2f1866f681fd143b5a8be2455",
+      "installMode": "copy"
+    }
+  }
+}
