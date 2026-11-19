@@ -1,5 +1,8 @@
 package com.nts.viewer.gateway
 
+import com.nts.viewer.protocol.BridgeCodec
+import com.nts.viewer.protocol.BridgeMessage
+import com.nts.viewer.protocol.ProtocolException
 import io.ktor.http.ContentType
 import io.ktor.http.HttpHeaders
 import io.ktor.http.HttpStatusCode
@@ -9,14 +12,24 @@ import io.ktor.server.response.header
 import io.ktor.server.response.respondBytes
 import io.ktor.server.routing.get
 import io.ktor.server.routing.routing
+import io.ktor.server.websocket.DefaultWebSocketServerSession
 import io.ktor.server.websocket.WebSockets
 import io.ktor.server.websocket.webSocket
+import io.ktor.websocket.CloseReason
+import io.ktor.websocket.Frame
+import io.ktor.websocket.close
+import io.ktor.websocket.readBytes
 import kotlinx.io.files.Path
 import kotlinx.io.files.SystemFileSystem
 import kotlin.time.Duration.Companion.seconds
 
-/** What one gateway serves: the release export, the terrain source, and optionally the built web client. */
-class GatewayConfig(val content: ReleaseContent, val world: SyntheticWorld, val webDirectory: Path?)
+/** What one gateway serves: the release export, the terrain source, its bridge, and optionally the web client. */
+class GatewayConfig(
+    val content: ReleaseContent,
+    val world: WorldSource,
+    val bridge: BridgeHub,
+    val webDirectory: Path?,
+)
 
 private fun contentTypeOf(name: String): ContentType = when (name.substringAfterLast('.', "").lowercase()) {
     "html" -> ContentType.Text.Html
@@ -31,7 +44,8 @@ private fun contentTypeOf(name: String): ContentType = when (name.substringAfter
 
 /**
  * `GET /content/{sha256}` serves the dictionary or asset pack by hash, immutable; `/viewer` is the browser's
- * display-protocol WebSocket; every other `GET` is a file of the web client, `/` being `index.html`.
+ * display-protocol WebSocket; `/bridge` carries the capture mod's sections; every other `GET` is a file of the web
+ * client, `/` being `index.html`.
  */
 fun Application.gateway(config: GatewayConfig) {
     install(WebSockets) {
@@ -48,6 +62,7 @@ fun Application.gateway(config: GatewayConfig) {
             call.respondBytes(contentFile.bytes, ContentType.parse(contentFile.contentType))
         }
         webSocket("/viewer") { ViewerSession(this, config).run() }
+        webSocket("/bridge") { bridge(config.bridge) }
         get("/{path...}") {
             val segments = call.parameters.getAll("path").orEmpty().filter { it.isNotEmpty() }
             val webDirectory = config.webDirectory
@@ -66,5 +81,40 @@ fun Application.gateway(config: GatewayConfig) {
             }
             call.respondBytes(file.readBytes(), contentTypeOf(file.name))
         }
+    }
+}
+
+/**
+ * Reads the capture mod until it disconnects: the first frame is a [BridgeMessage.Hello], every later one a
+ * Section update. A protocol error, or a Hello whose world or dictionary does not match the release, closes the
+ * connection; the gateway falls back to the synthetic world until a mod connects again.
+ */
+private suspend fun DefaultWebSocketServerSession.bridge(hub: BridgeHub) {
+    val link = BridgeLink(
+        name = "capture mod",
+        write = { bytes -> send(Frame.Binary(true, bytes)) },
+        closeTransport = { reason -> close(CloseReason(CloseReason.Codes.VIOLATED_POLICY, reason.take(120))) },
+    )
+    try {
+        val hello = (incoming.receive() as? Frame.Binary)?.let { BridgeCodec.decode(it.readBytes()) }
+        if (hello !is BridgeMessage.Hello) {
+            link.close("a bridge connection starts with Hello")
+            return
+        }
+        hub.attach(link, hello)?.let { reason ->
+            link.close(reason)
+            return
+        }
+        for (frame in incoming) {
+            if (frame !is Frame.Binary) {
+                link.close("bridge frames are binary")
+                return
+            }
+            hub.onMessage(BridgeCodec.decode(frame.readBytes()))
+        }
+    } catch (exception: ProtocolException) {
+        link.close("bridge protocol error: ${exception.message}")
+    } finally {
+        hub.detach(link)
     }
 }

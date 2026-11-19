@@ -14,7 +14,9 @@ fun main(args: Array<String>) {
         pair[0] to pair[1]
     }
     val content = ReleaseContent.load(Path(options["--content"] ?: error("--content <export dir> is required")))
-    val config = GatewayConfig(content, SyntheticWorld(content), options["--web"]?.let(::Path))
+    val synthetic = SyntheticWorld(content)
+    val bridge = BridgeHub(synthetic, content)
+    val config = GatewayConfig(content, bridge, bridge, options["--web"]?.let(::Path))
     val host = options["--host"] ?: "127.0.0.1"
     val port = options["--port"]?.toInt() ?: 8765
     println("viewer-gateway: ${content.gameVersion}, ${content.blockStateCount} block states, ${content.biomeIds.size} biomes; http://$host:$port/")

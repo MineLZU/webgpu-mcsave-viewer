@@ -1,5 +1,8 @@
 package com.nts.viewer.gateway
 
+import com.nts.viewer.protocol.ChunkLifecycle
+import com.nts.viewer.protocol.ChunkState
+import com.nts.viewer.protocol.Dimension
 import com.nts.viewer.protocol.LightLayer
 import com.nts.viewer.protocol.Paletted
 import com.nts.viewer.protocol.SectionPos
@@ -14,7 +17,7 @@ import kotlin.math.sin
  * over dirt, stone and bedrock, with oak trees, in a plains/forest overworld. Every block and biome is looked up
  * by name in the release dictionary, so the IDs are the real ones of that release. It is not a world save.
  */
-class SyntheticWorld(private val content: ReleaseContent, val minY: Int = -64, val height: Int = 384) {
+class SyntheticWorld(private val content: ReleaseContent, val minY: Int = -64, val height: Int = 384) : WorldSource {
     private val air = content.state("minecraft:air").toLong()
     private val bedrock = content.state("minecraft:bedrock").toLong()
     private val stone = content.state("minecraft:stone").toLong()
@@ -25,7 +28,9 @@ class SyntheticWorld(private val content: ReleaseContent, val minY: Int = -64, v
     private val plains = content.biome("minecraft:plains").toLong()
     private val forest = content.biome("minecraft:forest").toLong()
 
-    val sectionYs: IntRange = minY / 16 until (minY + height) / 16
+    override val dimensions: List<Dimension> = listOf(Dimension("minecraft:overworld", minY, height.toLong()))
+
+    override val sectionYs: IntRange = minY / 16 until (minY + height) / 16
 
     /** Surface block Y of column `(x, z)`. */
     fun surface(x: Int, z: Int): Int =
@@ -96,4 +101,17 @@ class SyntheticWorld(private val content: ReleaseContent, val minY: Int = -64, v
             blockLight = LightLayer.Data(ByteArray(2048)),
         )
     }
+
+    override suspend fun subscribe(sink: ViewerSink, generation: Long, dimension: Int, columns: List<Column>) {
+        for (column in columns) {
+            sink.send(ChunkLifecycle(dimension, column.x, column.z, ChunkState.HOT))
+            for (sectionY in sectionYs) sink.send(snapshot(column.x, sectionY, column.z))
+        }
+    }
+
+    override suspend fun resyncSection(sink: ViewerSink, pos: SectionPos) {
+        sink.send(snapshot(pos.x, pos.y, pos.z))
+    }
+
+    override suspend fun detach(sink: ViewerSink) = Unit
 }

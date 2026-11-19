@@ -33,5 +33,9 @@ kotlin {
             implementation(libs.kotlinx.io.core)
             implementation(libs.kotlinx.coroutines.core)
         }
+        // The hub is exercised on the JVM only: `runBlocking` is not part of the common coroutines API.
+        val jvmTest by getting {
+            dependencies { implementation(kotlin("test")) }
+        }
     }
 }
