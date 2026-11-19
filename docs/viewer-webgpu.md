@@ -50,6 +50,6 @@
 | 未处理流体与随机偏移 | `get_fluid`、`get_model_variant` 取默认值：水体不单独成网格，加权变体固定首项 |
 | 着色规则子集 | `tint_of` 只覆盖草、树叶、藤、水和少数定色方块；沼泽/黑森林修饰未实现 |
 | 动画纹理 | 未解析 `.mcmeta`，动画方块显示首帧 |
-| 浏览器验收范围 | Edge 无头（Intel gen-12lp）连 Native 网关画出合成地形，见 `docs/build.md`；未覆盖真实存档、设备丢失恢复、Linux 与独立显卡 |
+| 浏览器验收范围 | Edge 无头（Intel gen-12lp）连 Native 网关；P0 画的是合成地形，P1 已验证 Fabric 真实存档的快照、方块增量与光照，见 `docs/build.md`。未覆盖设备丢失恢复、Linux 与独立显卡 |
 
 `wgpu-mc/src/mc/mod.rs:824` 的模型烘焙仍要求先 `init` 注册图集；Native 编译成功、线程池和性能提升均须独立验证，不承诺零拷贝、固定帧率或固定节省比例。

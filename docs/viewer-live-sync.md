@@ -1,6 +1,18 @@
 # 热更新如何可靠到达浏览器
 
-以下为待实现契约。Java 21 模组主动连接 Native 网关的独立入口，网关对浏览器提供 HTTP 和 WebSocket；首期使用未压缩的应用层二进制消息，不复用游戏端口或原版包 ID。
+Fabric 模组主动连接 Native 网关的独立入口 `/bridge`，网关对浏览器提供 HTTP 和 `/viewer`；首期使用未压缩的应用层二进制消息，不复用游戏端口或原版包 ID。字节布局见[展示协议](viewer-protocol.md)的桥接一节。
+
+## 当前实现
+
+| 环节 | 实现 |
+|---|---|
+| 权威捕获 | 混入 `World#setBlockState(BlockPos,BlockState,int,int)` 的 `RETURN`，只在返回 true 且世界是维度目标时记下 `pos.asLong()`；混入 `LightStorage#set(long,int)` 的 `HEAD`，按 Section 去重记下待读光照。不依赖 `ChunkHolder#broadcastChanges` |
+| Tick 边界 | `ServerTickEvents.END_SERVER_TICK` 依次处理：待补发快照、`SectionRequest`、方块增量、光照更新；读取发生在同一次 Tick 内、实际写入之后，因此发的是最终值 |
+| 光照 | 每次读两层 `ChunkNibbleArray`：`ChunkLightingView#getLightSection(ChunkSectionPos)`；数组缺失时天空光按 15、方块光按 0（与 `SkyLightStorage` 的缺省一致）。`Light` 消息与方块增量互不依赖 |
+| 订阅 | 网关把各浏览器订阅合并成列集合，用 `Watches` 整集替换下发给模组；`SectionRequest` 只请求浏览器还没持有的 Section。模组只读已加载区块，不调用 `getChunk(..., true)`，不加 ticket |
+| 生命周期 | `CHUNK_LOAD` 为被监听列补发所有 Section 快照；`CHUNK_UNLOAD` 清该列的 revision 后发 `Lifecycle(UNLOADED)`；未加载列收到请求时回 `Lifecycle(UNLOADED)` 而不是空气 |
+| 背压 | 模组发送队列有界（4096 帧），满时丢弃并把该 Section 记入待补发快照集，下个 Tick 重发快照；不阻塞游戏线程 |
+| 切源 | `/bridge` 接入或断开时关闭现有浏览器会话，避免合成地形与真实世界的 revision 混用；浏览器重连后按订阅重新取快照 |
 
 ## 捕获与网关职责
 
@@ -41,3 +53,12 @@
 跨语言验收以 JVM、Kotlin/Native、Rust 共用固定样本为准，覆盖负坐标、不同高度、空段、截断消息、非法长度、越界状态 ID 和不匹配 revision。
 
 联调覆盖无人监听、同 Tick 多次修改、加载/卸载、独立光照变化、快照竞争、取消订阅、重连和慢消费者。记录捕获开销、积压和呈现延迟；Tick 捕获目标不作为端到端延迟保证。
+
+## 已知偏差
+
+| 差异 | 现状 | 阻塞点 |
+|---|---|---|
+| 网关不缓存 Section 内容 | 新会话一律向模组请求快照，因此每次连接、每次相机跨 Section 都会产生快照流量 | 缓存需要按内存预算淘汰，与 P3 冷区块一起设计 |
+| 汇聚与转发在同一把锁里 | 慢浏览器会拖住该网关的所有会话 | P2 的连接级有界发送队列 |
+| 只支持单维度 | `/bridge` 只接受 `minecraft:overworld`（`min_y` −64、`height` 384） | 展示协议的维度编号已就绪，模组侧按维度分连接待做 |
+| 切源即断开会话 | 模组重连后浏览器需要重新取快照 | 与 P2 的断线恢复一起做 |

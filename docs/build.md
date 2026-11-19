@@ -2,6 +2,25 @@
 
 记录实际执行范围；规划中的运行验收条件见各主题文档，不代表已经通过。
 
+## P1：真实存档热更新验收（2026-11-20）
+
+在仓库根执行；Java 为 `C:\Program Files\Eclipse Adoptium\jdk-27.0.0.35-hotspot`，服务端是 `fabric/gradlew.bat runServer` 拉起的开发服（1.21.11，43 个 mod，`Loading 81 persistent chunks`）。
+
+| 命令 | 退出码 | 耗时 | 结果 |
+|---|---|---|---|
+| `fabric\gradlew.bat build` | 0 | 14 s（增量） | 模组 jar 编译通过，含两个混入与桥接客户端 |
+| `viewer-gateway\gradlew.bat :app:jvmTest :protocol:jvmTest` | 0 | 18 s（增量，8 up-to-date） | `protocol` 9 个测试（`BridgeCodecTest` 8 个往返/拒绝、`SharedSamplesTest` 1 个），`app` 8 个（`BridgeHubTest`：合成回退、Hello 校验、订阅下发 `Watches`+`SectionRequest`、biome 重映射、增量只达已持有 Section、越界 ID 拒绝、切源关闭旧会话、卸载清理）；0 失败 |
+| `viewer-gateway\gradlew.bat :app:runJvm --args="--content <生成的 1.21.11 目录> --web web-client/dist"` | — | — | 打印 `1.21.11, 29671 block states, 65 biomes`；`/viewer` 与 `/bridge` 同端口可用；浏览器资源走 `web-client/dist` |
+| 探针 `target/e2e/ViewerProbe`（JDK27，订阅 −3..−3..3..3，14 s 内改方块与光照） | 0 | 14 s | `1176 snapshots, 3 deltas (3 changes), 4 light updates, 49 lifecycle`；无解码拒绝 |
+| 探针 `target/e2e/ViewerCheck`（自写解码器，追加快照+增量后读具体格） | 0 | 12 s | `(0,-61,0)`=2137 `gold_block`；biome quarter(0,0,0)=40 `plains`；石室内 `(8,-16,8)` 天空光 0、方块光 11，`(8,-17,6)` 方块光 14；金块内部 `(5,-55,5)` 天空光 0；石室上方 `(8,-5,8)` 天空光 15 |
+| 无头 Edge（`--enable-unsafe-webgpu`，Playwright `channel="msedge"`） | — | — | 冷启动顺序为网关先起、服务端后起：首次加载即收到真实快照，1944 个 Section（81 列×24）；`target/p1-cold.png` 中是存档里的地面与早前用 RCON 放的竖金柱，`target/p1-before.png` 为同源平原 |
+| 同一会话内逐根竖金柱（RCON `fill`） | — | — | `target/p1-after.png` 出现 4 根金柱，说明方块增量在数秒内到达并重烘焙 |
+| 封闭石室内开关火把 | — | — | `target/p1-dark.png` 仅剩 0.12 环境光；`target/p1-lit.png` 同一机位下 4 个火把与墙面光斑可见，说明 `LightUpdate` 独立于方块增量生效 |
+
+本轮修复的缺陷：`ArgosCapture` 曾用 `instanceof LightStorage` 取光照层，而 `ChunkLightProvider` 只持有 `LightStorage`，导致读光永远走兜底（天空恒 15、方块恒 0），改用 `ChunkLightingView#getLightSection`；`ChunkSection#getBiome` 的参数是 0..3 的 biome 坐标而非方块坐标，原先按方块坐标取值触发 `PaletteProvider` 越界并把整 Tick 的 flush 打断。
+
+验证仅覆盖 overworld 单维度、本机无认证连接；慢消费者、断线重连与多维度未测。
+
 ## P0：网关、导出与浏览器验收（2026-11-04）
 
 在 `viewer-gateway/` 内逐个执行，`--max-workers=1`，Java 25（GraalVM 25.1.3）。

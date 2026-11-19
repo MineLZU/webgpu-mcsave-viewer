@@ -23,3 +23,7 @@ target/
 /**/build/
 /**/run/
 /**/.gradle/
+
+# Eclipse/VS Code Java output
+/fabric/bin/
+/viewer-gateway/assets-tool/bin/

@@ -14,6 +14,22 @@
 | `0x06` ChunkLifecycle | 网关→浏览器 | `dimension u16`、`x i32`、`z i32`、`state u8`：0 热态、1 卸载、2 不可用 |
 | `0x07` ResyncRequest | 浏览器→网关 | `kind u8`：0 后接 `generation u32`；1 后接 `pos` |
 
+## 桥接协议 v1（模组→网关，`/bridge`）
+
+模组主动连网关的 `/bridge`，一条连接只承载一个维度；坐标不带维度序号。方块容器、biome 容器与光照层沿用上面的公共编码，因此字节层只有位置字段更短。实现：`viewer-gateway/protocol/src/commonMain/kotlin/com/nts/viewer/protocol/Bridge.kt:73`，模组侧对应 `fabric/src/main/java/io/github/minelzu/wgpu_mcsave_viewer/bridge/BridgeWire.java:1`。
+
+| 类型 | 方向 | 字段（按顺序） |
+|---|---|---|
+| `0x01` Hello | 模组→网关 | `version u16`=1、`game_version str`、`dimension_id str`、`min_y i32`、`height u32`、`block_state_count u32`、`n u16`、n×`biome_id str`（按模组 registry raw ID 排列） |
+| `0x03` Snapshot | 模组→网关 | `x i32`、`y i32`、`z i32`、`revision u64`、`light_revision u64`、方块容器、biome 容器、天空光、方块光 |
+| `0x04` Delta | 模组→网关 | `x`、`y`、`z`、`base_revision u64`、`revision u64`、`n u16`、n×(`index u16`、`state u32`) |
+| `0x05` Light | 模组→网关 | `x`、`y`、`z`、`light_revision u64`、天空光、方块光 |
+| `0x06` Lifecycle | 模组→网关 | `x i32`、`z i32`、`state u8`：0 热态、1 卸载、2 不可用 |
+| `0x81` Watches | 网关→模组 | `generation u16`、`n u32`、n×(`x i32`、`z i32`)；整集替换，最多 1089 列 |
+| `0x82` SectionRequest | 网关→模组 | `x`、`y`、`z` |
+
+网关把 Hello 里的 biome 名映射成展示字典下标，把方块 state ID 原样转发（两者都来自游戏全局注册表）；同一 Section 每次重发快照都递增 `revision`，否则浏览器按旧消息丢弃。
+
 ## 公共编码
 
 | 元素 | 编码 |
@@ -41,5 +57,7 @@
 
 | 差异 | 处理 |
 |---|---|
-| 桥接入口未实现 | 网关只有浏览器 `/viewer`；模组到网关的 `/bridge` 在 P1 随 Fabric 模组实现 |
+| 桥接只有单一维度 | `/bridge` 只接受与网关一致的单维度（当前 `minecraft:overworld`，`min_y` −64、`height` 384）；多维度在 P2 之后 |
+| 桥接入口与浏览器入口不分离 | 两者都在同一端口、同一进程；对外部署与凭据在 P2 前补齐 |
+| 桥接只有 Java 侧实现 | `BridgeWire.java` 与 Kotlin `BridgeCodec` 各自实现同一布局，没有 Rust 侧代码与 `samples/` 交叉样本；一致性由 `BridgeCodecTest` 与端到端联调保证 |
 | 无压缩、无认证 | 首期按计划不压缩；网关默认只监听 `127.0.0.1`，凭据在 P2 前补齐 |
