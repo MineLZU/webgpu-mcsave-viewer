@@ -112,12 +112,12 @@ object ProtocolCodec {
         writer.i32(sectionPos.z)
     }
 
-    private fun encodeLight(writer: Writer, lightLayer: LightLayer) = when (lightLayer) {
+    internal fun encodeLight(writer: Writer, lightLayer: LightLayer) = when (lightLayer) {
         LightLayer.Unknown -> writer.u8(0)
         is LightLayer.Data -> { writer.u8(1); writer.bytes(lightLayer.nibbles) }
     }
 
-    private fun checkPaletted(paletted: Paletted, cells: Int, what: String) {
+    internal fun checkPaletted(paletted: Paletted, cells: Int, what: String) {
         if (paletted !is Paletted.Indexed) return
         val palette = paletted.palette
         if (palette.size !in 2..cells) invalid("$what palette length ${palette.size} is outside 2..=$cells")
@@ -126,7 +126,7 @@ object ProtocolCodec {
         paletted.indices.firstOrNull { it !in palette.indices }?.let { invalid("$what index $it is outside its palette") }
     }
 
-    private fun encodePaletted(writer: Writer, paletted: Paletted, cells: Int, what: String) {
+    internal fun encodePaletted(writer: Writer, paletted: Paletted, cells: Int, what: String) {
         checkPaletted(paletted, cells, what)
         when (paletted) {
             is Paletted.Single -> { writer.u8(0); writer.u32(paletted.value) }
@@ -161,7 +161,7 @@ object ProtocolCodec {
         encodeLight(writer, snapshot.blockLight)
     }
 
-    private fun checkDelta(delta: BlockDelta) {
+    internal fun checkDelta(delta: BlockDelta) {
         if (delta.revision.toULong() <= delta.baseRevision.toULong()) {
             invalid("delta revision ${delta.revision.toULong()} does not follow base revision ${delta.baseRevision.toULong()}")
         }
@@ -244,13 +244,13 @@ object ProtocolCodec {
 
     private fun decodePos(reader: Reader): SectionPos = SectionPos(reader.u16(), reader.i32(), reader.i32(), reader.i32())
 
-    private fun decodeLight(reader: Reader): LightLayer = when (val tag = reader.u8()) {
+    internal fun decodeLight(reader: Reader): LightLayer = when (val tag = reader.u8()) {
         0 -> LightLayer.Unknown
         1 -> LightLayer.Data(reader.take(2048))
         else -> invalid("light layer tag $tag is neither 0 nor 1")
     }
 
-    private fun decodePaletted(reader: Reader, cells: Int, what: String): Paletted {
+    internal fun decodePaletted(reader: Reader, cells: Int, what: String): Paletted {
         val paletted = when (val tag = reader.u8()) {
             0 -> Paletted.Single(reader.u32())
             1 -> {
