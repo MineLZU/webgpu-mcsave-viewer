@@ -3,7 +3,8 @@
 	"package": "io.github.minelzu.wgpu_mcsave_viewer.mixin",
 	"compatibilityLevel": "JAVA_21",
 	"mixins": [
-		"ExampleMixin"
+		"WorldSetBlockStateMixin",
+		"LightStorageSetMixin"
 	],
 	"injectors": {
 		"defaultRequire": 1

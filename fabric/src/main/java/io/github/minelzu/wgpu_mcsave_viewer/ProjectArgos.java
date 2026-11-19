@@ -1,6 +1,9 @@
 package io.github.minelzu.wgpu_mcsave_viewer;
 
 import net.fabricmc.api.ModInitializer;
+import net.fabricmc.fabric.api.event.lifecycle.v1.ServerChunkEvents;
+import net.fabricmc.fabric.api.event.lifecycle.v1.ServerLifecycleEvents;
+import net.fabricmc.fabric.api.event.lifecycle.v1.ServerTickEvents;
 
 import net.minecraft.util.Identifier;
 
@@ -17,11 +20,13 @@ public class ProjectArgos implements ModInitializer {
 
 	@Override
 	public void onInitialize() {
-		// This code runs as soon as Minecraft is in a mod-load-ready state.
-		// However, some things (like resources) may still be uninitialized.
-		// Proceed with mild caution.
-
-		LOGGER.info("Hello Fabric world!");
+		ArgosCapture capture = ArgosCapture.get();
+		ServerLifecycleEvents.SERVER_STARTED.register(capture::onServerStarted);
+		ServerLifecycleEvents.SERVER_STOPPED.register(capture::onServerStopped);
+		ServerTickEvents.END_SERVER_TICK.register(capture::onEndTick);
+		ServerChunkEvents.CHUNK_LOAD.register((world, chunk) -> capture.onChunkLoad(world, chunk));
+		ServerChunkEvents.CHUNK_UNLOAD.register((world, chunk) -> capture.onChunkUnload(world, chunk));
+		LOGGER.info("Project Argos viewer capture is enabled");
 	}
 
 	public static Identifier id(String path) {
