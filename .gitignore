@@ -26,4 +26,4 @@ target/
 
 # Eclipse/VS Code Java output
 /fabric/bin/
-/viewer-gateway/assets-tool/bin/
+/viewer-gateway/assets-tool/bin

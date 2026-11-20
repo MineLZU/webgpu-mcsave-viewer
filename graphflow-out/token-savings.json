@@ -15,9 +15,27 @@
       "savingsPercent": 0,
       "source": "preview_context",
       "kind": "tokens-not-fidelity"
+    },
+    {
+      "timestamp": "2026-11-19T15:20:47.681Z",
+      "query": "P1 热更新闭环 Fabric 捕获模组 网关 /bridge 浏览器增量与光照更新",
+      "rawTokens": 599,
+      "compressedTokens": 599,
+      "savingsPercent": 0,
+      "source": "preview_context",
+      "kind": "tokens-not-fidelity"
     }
   ],
   "recentRecords": [
+    {
+      "timestamp": "2026-11-19T15:20:47.681Z",
+      "query": "P1 热更新闭环 Fabric 捕获模组 网关 /bridge 浏览器增量与光照更新",
+      "rawTokens": 599,
+      "compressedTokens": 599,
+      "savingsPercent": 0,
+      "source": "preview_context",
+      "kind": "tokens-not-fidelity"
+    },
     {
       "timestamp": "2026-11-01T06:19:22.890Z",
       "query": "将 wgpu-mc-neo 中的渲染引擎部分分离出来复制到当前工作区 webgpu-mcsave-viewer",

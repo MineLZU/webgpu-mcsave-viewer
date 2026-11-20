@@ -7,6 +7,14 @@
       "observations": 180,
       "usedTokensEstimate": 63663,
       "updatedAt": "2026-11-01T12:42:59.239Z"
+    },
+    "session-dcd0a840-cb5f-481c-b265-5a3189f39535": {
+      "sessionId": "session-dcd0a840-cb5f-481c-b265-5a3189f39535",
+      "rawBytes": 1120528,
+      "visibleBytes": 890229,
+      "observations": 631,
+      "usedTokensEstimate": 222557,
+      "updatedAt": "2026-11-20T00:34:07.154Z"
     }
   }
 }

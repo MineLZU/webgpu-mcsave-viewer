@@ -1,15 +1,15 @@
 {
-  "mergedAt": "2026-11-01T06:19:21.586Z",
+  "mergedAt": "2026-11-19T15:20:42.197Z",
   "from": "D:\\Projects\\webgpu-mcsave-viewer\\graphflow-out\\graphflow-graph.json",
   "stats": {
-    "jsonNodes": 2,
-    "jsonEdges": 1,
-    "addedNodes": 2,
-    "updatedNodes": 0,
+    "jsonNodes": 8,
+    "jsonEdges": 10,
+    "addedNodes": 6,
+    "updatedNodes": 2,
     "keptNodes": 0,
     "skippedCodeNodes": 0,
     "renumberedTurns": 0,
-    "addedEdges": 1,
+    "addedEdges": 9,
     "droppedEdges": 0
   }
 }
