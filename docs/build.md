@@ -16,6 +16,8 @@
 | 无头 Edge（`--enable-unsafe-webgpu`，Playwright `channel="msedge"`） | — | — | 冷启动顺序为网关先起、服务端后起：首次加载即收到真实快照，1944 个 Section（81 列×24）；`target/p1-cold.png` 中是存档里的地面与早前用 RCON 放的竖金柱，`target/p1-before.png` 为同源平原 |
 | 同一会话内逐根竖金柱（RCON `fill`） | — | — | `target/p1-after.png` 出现 4 根金柱，说明方块增量在数秒内到达并重烘焙 |
 | 封闭石室内开关火把 | — | — | `target/p1-dark.png` 仅剩 0.12 环境光；`target/p1-lit.png` 同一机位下 4 个火把与墙面光斑可见，说明 `LightUpdate` 独立于方块增量生效 |
+| `cargo test -p viewer-web --test render`（原生适配器跑浏览器路径） | 0 | 6 s | 1 个测试通过：三个地形通道照常构出管线并画出 Section，说明图配置里的 `@sampler_block_atlas_magnify` 在引擎的资源表里存在 |
+| `web-client` 构建两次采样器版本并截图（`target/e2e/viewer_sampler.py`，同一机位 `位置 8 -58 8`） | 0 | — | `target/p1-sampler-linear.png` 金块面是平滑渐变，`target/p1-sampler-nearest.png` 同一面出现硬边 texel，确认放大侧已改为 nearest |
 
 本轮修复的缺陷：`ArgosCapture` 曾用 `instanceof LightStorage` 取光照层，而 `ChunkLightProvider` 只持有 `LightStorage`，导致读光永远走兜底（天空恒 15、方块恒 0），改用 `ChunkLightingView#getLightSection`；`ChunkSection#getBiome` 的参数是 0..3 的 biome 坐标而非方块坐标，原先按方块坐标取值触发 `PaletteProvider` 越界并把整 Tick 的 flush 打断。
 

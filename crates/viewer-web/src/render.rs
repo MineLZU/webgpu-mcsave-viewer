@@ -183,11 +183,18 @@ const TERRAIN_PASSES: [(&str, &str, &str, bool, bool); 3] = [
 /// The render graph as `graph.yaml` text: every pass draws `@geo_terrain` into the canvas with the scene's
 /// depth texture. YAML rather than JSON because bind-group slots are integer map keys inside an untagged
 /// enum, which serde_json cannot read from its string keys; the engine's own config test reads YAML too.
+///
+/// **The atlas is sampled with the engine's magnification sampler, not `@sampler`.** A 16-texel block
+/// sprite covers a hundred or more screen pixels nearby, so linear magnification is most of the picture up
+/// close; `@sampler_block_atlas_magnify` (`wgpu-mc/src/render/graph.rs:1975`) is `Nearest` magnification
+/// with linear minification and mip blending, which is the game's own split. A pass carries one sampler,
+/// so this shader cannot pick per fragment the way the engine's own terrain shaders do; the engine's
+/// `@sampler` is kept for that reason in the rest of the engine and stays the linear one.
 pub fn graph_config(output_format: &str) -> String {
     let mut yaml = String::from("version: \"0.0.1\"\nsupport: wgsl\nresources: {}\npipelines:\n");
     for (name, _, blending, depth_write, clear) in TERRAIN_PASSES {
         yaml.push_str(&format!(
-            "  {name}:\n    geometry: \"@geo_terrain\"\n    shader: \"browser_{name}\"\n    depth: \"@texture_depth\"\n    depth_write: {depth_write}\n    clear: {clear}\n    output: [\"@framebuffer_texture\"]\n    output_format: {output_format}\n    blending: {blending}\n    bind_groups:\n      0:\n        0: \"@viewer_view_projection\"\n        1: \"@texture_block_atlas\"\n        2: \"@sampler\"\n      1: \"@bg_ssbo_chunks\"\n      2: \"@bg_section_draws\"\n"
+            "  {name}:\n    geometry: \"@geo_terrain\"\n    shader: \"browser_{name}\"\n    depth: \"@texture_depth\"\n    depth_write: {depth_write}\n    clear: {clear}\n    output: [\"@framebuffer_texture\"]\n    output_format: {output_format}\n    blending: {blending}\n    bind_groups:\n      0:\n        0: \"@viewer_view_projection\"\n        1: \"@texture_block_atlas\"\n        2: \"@sampler_block_atlas_magnify\"\n      1: \"@bg_ssbo_chunks\"\n      2: \"@bg_section_draws\"\n"
         ));
     }
     yaml

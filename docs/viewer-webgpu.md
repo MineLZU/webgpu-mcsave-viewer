@@ -38,6 +38,7 @@
 | 资源 | `crates/viewer-web/src/render.rs:197`：`ContentResources` 以资源包实现 `ResourceProvider`；`init` 后 `bake_blocks` 自建图集，不依赖游戏图集 |
 | 状态映射 | `build_state_table`：字典状态 → `get_model_by_key` → `BlockstateKey`；面标志取自模型 `cull` 位并换成 Java 序 |
 | 着色器与图 | `crates/viewer-web/shaders/terrain.wgsl:1`：不用 immediates，alpha 阈值按管线替换进常量；图配置由 `graph_config` 生成，三个地形通道 |
+| 图集采样 | 绑定引擎的 `@sampler_block_atlas_magnify`（`wgpu-mc/src/render/graph.rs:1975`）：放大 `Nearest`、缩小线性并混合 mip。游戏的地形着色器按片元在两个采样器间切换，浏览器一个通道只有一个采样器，因此放大侧取 nearest、缩小侧保住线性与 mip |
 | 邻域与着色 | `SectionWindow` 读 3×3×3 Section；草/树叶/水色来自 colormap 或 biome 显式色 |
 | 时钟 | `wgpu-mc` 的 `std::time` 换为 `web-time`，原生行为不变 |
 
