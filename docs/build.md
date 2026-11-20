@@ -2,6 +2,16 @@
 
 记录实际执行范围；规划中的运行验收条件见各主题文档，不代表已经通过。
 
+## 浏览器帧率读数（2026-11-20）
+
+在 `web-client/` 执行构建，验收仍是网关（`--web web-client/dist`）加真实存档。
+
+| 命令 | 退出码 | 耗时 | 结果 |
+|---|---|---|---|
+| `npm run build` | 0 | 3 s | `build-wasm.mjs --release`（0.8 s，wasm 未变）、`tsc --noEmit`、`vite build` 全部通过；`dist/assets/viewer_web_bg-BlvhKMrT.wasm` 5,204.52 kB 与上一版哈希一致，`index-*.js` 42.33 kB（含 1.5 kB 的字形表，Vite 内联为 data URI） |
+| 无头 Edge + Playwright 采样 `#fps` 画布（`target/e2e/viewer_fps_check.py`） | — | 20 s | 3 s 内 `clearRect` 计到 8 次（目标 334 ms 一次，约 2.7–3.0 次/秒）；`background: rgba(0,0,0,0)`、空白处 `alpha = 0`，即无底色遮罩；画布 CSS 尺寸 61.5×13 px，位于左上角 8/8 |
+| 同一页面对照（`target/p1-fps.png`、`target/p1-fps-zoom.png`） | — | — | 12 px 的字形与原版位图字体一致，状态栏下移后不再重叠 |
+
 ## P1：真实存档热更新验收（2026-11-20）
 
 在仓库根执行；Java 为 `C:\Program Files\Eclipse Adoptium\jdk-27.0.0.35-hotspot`，服务端是 `fabric/gradlew.bat runServer` 拉起的开发服（1.21.11，43 个 mod，`Loading 81 persistent chunks`）。

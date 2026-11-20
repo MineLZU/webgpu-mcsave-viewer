@@ -40,6 +40,7 @@
 | 着色器与图 | `crates/viewer-web/shaders/terrain.wgsl:1`：不用 immediates，alpha 阈值按管线替换进常量；图配置由 `graph_config` 生成，三个地形通道 |
 | 图集采样 | 绑定引擎的 `@sampler_block_atlas_magnify`（`wgpu-mc/src/render/graph.rs:1975`）：放大 `Nearest`、缩小线性并混合 mip。游戏的地形着色器按片元在两个采样器间切换，浏览器一个通道只有一个采样器，因此放大侧取 nearest、缩小侧保住线性与 mip |
 | 邻域与着色 | `SectionWindow` 读 3×3×3 Section；草/树叶/水色来自 colormap 或 biome 显式色 |
+| 覆盖层与帧率 | `web-client/src/fps.ts:1` 用原版位图字体（`resources/assets/minecraft/textures/font/ascii.png`，宽度按 `BitmapFont.load` 的方式从字形右侧不透明列推出）在透明画布上画 12px 的 `N FPS`，每 334 ms 刷新一次，位于左上角；状态栏移到它下方。浏览器没有 Mojangles 字体文件，故不用 CSS 字体 |
 | 时钟 | `wgpu-mc` 的 `std::time` 换为 `web-time`，原生行为不变 |
 
 ## 已知偏差

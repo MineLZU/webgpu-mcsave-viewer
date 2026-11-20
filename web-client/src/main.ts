@@ -1,5 +1,6 @@
 import init, { Viewer } from "./wasm/viewer_web.js";
 import { fetchVerified } from "./content";
+import { install_fps_counter } from "./fps";
 
 const canvas = document.querySelector<HTMLCanvasElement>("#view")!;
 const statusLine = document.querySelector<HTMLDivElement>("#status")!;
@@ -74,6 +75,7 @@ async function start() {
     turn.pitch -= event.movementY * LOOK;
   });
 
+  const fps = install_fps_counter();
   let last = performance.now();
   const loop = (now: number) => {
     const step = Math.min(0.1, (now - last) / 1000) * SPEED * (held.has("ShiftLeft") ? 3 : 1);
@@ -90,6 +92,7 @@ async function start() {
     if (crossed && ready && socket.readyState === WebSocket.OPEN) socket.send(viewer.subscribe());
     viewer.frame();
     if (ready) show(viewer.status());
+    fps.frame();
     requestAnimationFrame(loop);
   };
   requestAnimationFrame(loop);
