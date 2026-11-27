@@ -2,6 +2,42 @@
 
 记录实际执行范围；规划中的运行验收条件见各主题文档，不代表已经通过。
 
+## P2：慢消费者、断线恢复与内存预算（2026-11-27）
+
+Java 为 `C:\Program Files\Eclipse Adoptium\jdk-27.0.1.0-hotspot`，Gradle 在 `viewer-gateway/` 下执行。
+
+| 命令 | 退出码 | 耗时 | 结果 |
+|---|---|---|---|
+| `viewer-gateway\gradlew.bat build` | 0 | 1 min 4 s | JVM 与 `mingwX64` 全部编译通过；`protocol` 9 个测试、`app` 14 个测试（`BridgeHubTest` 8、`OutboundQueueTest` 6）0 失败 |
+| `viewer-gateway\gradlew.bat :app:jvmTest` | 0 | 6 s（增量） | `OutboundQueueTest` 先失败 1 个：写超时分支未把 `isEnded` 置真，只有 `abandon` 回调。补上 `endLocked()` 后 6 个全过 |
+| `cargo test -p viewer-world-state -p viewer-web` | 0 | 6 s（已编译） | `viewer-world-state` 10 个（`apply` 7、`budget` 3）、`viewer-web` 7 个（`content` 4、`models` 2、`render` 1），0 失败。`budget` 覆盖走 500 列后 Section 数不超 8192、被淘汰的格读作未知而非空气、重新取快照后恢复 |
+| `cargo fmt --all -- --check` | 0 | — | 无差异 |
+| `cargo clippy -- -D warnings` | 0 | — | 只有 `wgpu-mc`/`minecraft-assets` 既有的 unused dependency 警告 |
+| `web-client` 下 `npx tsc --noEmit` | 0 | 4 s | 无输出 |
+| `npm run build` | 0 | 3 s | wasm `viewer_web_bg-BtcILnnj.wasm` 5,223.19 kB、`index-jHzNqMdl.js` 44.21 kB（含 `connection.ts`） |
+| `viewer-gateway\gradlew.bat :app:installJvmDist` | 0 | 6 s | 发行版可执行文件生成 |
+| `target/e2e/p2_reconnect.py`（无头 Edge 打开 `http://127.0.0.1:8765/`，中途杀掉网关再拉起） | 0 | 约 90 s | 杀进程后状态栏变 `连接已断开（1006），500 毫秒后重连…`；网关重起后页面**没有刷新**就重新取到会话，最终 `6936 个 Section，0 待烘焙`，相机位置不变 |
+
+断线场景用 `Stop-Process` 杀掉监听 8765 的进程模拟，页面靠 `connection.ts` 的退避重连自行恢复，全程未刷新。本次没有接捕获模组，网关走合成地形源：验的是浏览器重连与重新订阅，不是真实存档的切源。截图：`target/p2-before-drop.png`、`target/p2-dropped.png`、`target/p2-reconnected.png`。
+
+本节的慢消费者与断线场景由单元测试覆盖（队列溢出、字节预算、写阻塞三种结束方式），**未做真机慢网络与断网联调**：那需要在浏览器侧限速并拔掉网关，属于后续端到端条目。
+
+## 方块状态 → 变体 → 网格（2026-11-25）
+
+`crates/viewer-web/tests/models.rs` 用同一套 `TerrainRenderer` 走字典状态 → `ChunkBlockState` → 变体 → 顶点，专门盯住墙火把：`facing` 必须选到不同变体，且模型自身的 22.5° 倾角必须落到顶点上。
+
+| 命令 | 退出码 | 耗时 | 结果 |
+|---|---|---|---|
+| `ARGOS_ASSET_PACK=viewer-gateway/generated/1.21.11/assets.zip cargo test -p viewer-web --test models` | 0 | 36 s 编译 + 2.5 s | 2 个测试通过：四个 `facing` 的倾斜都是 `tan(22.5°) = 0.414`（容差 0.06），直立 `torch` 的倾斜为 0，四个 `facing` 各自命中不同变体 |
+| 同一命令，不设 `ARGOS_ASSET_PACK`（用 `resources/` 示例资源） | 0 | 5.4 s（已编译） | 同上；示例资源的 `template_torch_wall` 是旧的三个 element 版本，结论一致 |
+| `cargo test -p viewer-web` | 0 | 36 s 编译 + 11 s | 7 个通过：`content` 4、`models` 2、`render` 1，0 失败。`render` 会覆盖 `target/viewer-web-render.png`，该文件已存在时因下面那条写限制失败；删掉后通过 |
+| `cargo fmt -p viewer-web -- --check` | 0 | — | 无差异 |
+| `viewer-gateway\gradlew.bat :app:jvmTest` | — | — | 未能执行：环境不允许 Gradle 在 `fileHashes.lock` 上取写，与 Cargo 的 `.cargo-build-lock` 同因（见下）。新增的 Hello 版本校验用例因此**未运行** |
+
+`ARGOS_ASSET_PACK` 是这套测试的入口，不是临时脚本：没有生成内容的检出用仓库示例资源跑同一组断言，有生成内容时用实际发布的那一包。
+
+本机环境的现象：任何进程对**已存在**文件取写都被拒绝（`cargo` 的构建锁、Gradle 的 `fileHashes.lock`、shell 的 `>>` 都如此），新建文件不受影响。Cargo 侧的办法是删掉 `target/**/.cargo-*lock` 与 `viewer-web` 的 fingerprint 重建，Gradle 侧没有等价办法。
+
 ## 浏览器帧率读数（2026-11-20）
 
 在 `web-client/` 执行构建，验收仍是网关（`--web web-client/dist`）加真实存档。
