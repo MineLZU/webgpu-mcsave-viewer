@@ -12,6 +12,8 @@ import io.ktor.websocket.CloseReason
 import io.ktor.websocket.Frame
 import io.ktor.websocket.close
 import io.ktor.websocket.readBytes
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlin.math.abs
 import kotlin.random.Random
 
@@ -22,6 +24,11 @@ const val MAX_SUBSCRIBED_COLUMNS = 33 * 33
  * One browser connection: sends `Hello`, then hands each `Subscribe` and `ResyncRequest` to the [WorldSource],
  * which sends the actual Sections. Malformed or out-of-session messages close the connection; a client must
  * reconnect and start from a new `Hello`.
+ *
+ * Every outgoing message is encoded and queued here, then written by this connection's own writer, so a browser
+ * that stops reading fills only its own queue: the [WorldSource] never waits on a socket that is not draining.
+ * A queue that overflows, or a write that stalls past [SEND_TIMEOUT_MILLIS], can no longer keep the message
+ * sequence continuous, so the connection is closed for a fresh `Hello` rather than left with a gap.
  */
 class ViewerSession(private val socket: DefaultWebSocketServerSession, private val config: GatewayConfig) : ViewerSink {
     private val hello = Hello(
@@ -37,7 +44,11 @@ class ViewerSession(private val socket: DefaultWebSocketServerSession, private v
     private val sessionBounds = SessionBounds(hello)
     private var subscription: Subscribe? = null
 
-    override suspend fun send(message: Message) = socket.send(Frame.Binary(true, ProtocolCodec.encode(message)))
+    private val outbound = OutboundQueue { reason ->
+        withTimeoutOrNull(2_000) { closeWith(CloseReason.Codes.GOING_AWAY, reason) }
+    }
+
+    override suspend fun send(message: Message) = outbound.offer(ProtocolCodec.encode(message))
 
     override suspend fun close(reason: String) = closeWith(CloseReason.Codes.GOING_AWAY, reason)
 
@@ -45,6 +56,7 @@ class ViewerSession(private val socket: DefaultWebSocketServerSession, private v
         socket.close(CloseReason(code, reason.take(120)))
 
     suspend fun run() {
+        val writer = socket.launch { outbound.drain { socket.send(Frame.Binary(true, it)) } }
         try {
             send(hello)
             for (frame in socket.incoming) {
@@ -65,6 +77,8 @@ class ViewerSession(private val socket: DefaultWebSocketServerSession, private v
                 }
             }
         } finally {
+            outbound.close()
+            writer.cancel()
             config.world.detach(this)
         }
     }

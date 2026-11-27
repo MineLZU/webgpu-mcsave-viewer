@@ -38,6 +38,11 @@ class BridgeLink(
  * and asks the mod again whenever a browser needs a Section the mod has not sent yet. A bridge connection replaces
  * any earlier one and restarts every browser session: a snapshot of one source must never be mixed with the
  * revisions of another.
+ *
+ * State and deliveries are separated on purpose. [mutex] guards what each session has been promised and decides
+ * who receives what; the messages are then handed to the sessions after it is released, so a session that cannot
+ * keep up costs its own queue and never stalls the mod's reader or another session. Deliveries are serialised by
+ * [outbox] so that two sessions, or a subscription racing a delta, cannot interleave their frames.
  */
 class BridgeHub(private val synthetic: SyntheticWorld, private val content: ReleaseContent) : WorldSource {
     override val dimensions: List<Dimension> get() = synthetic.dimensions
@@ -53,7 +58,27 @@ class BridgeHub(private val synthetic: SyntheticWorld, private val content: Rele
         val waiting = HashSet<Section>()
     }
 
+    /** What one state change owes, delivered once [mutex] is released. */
+    private class Deliveries {
+        val messages = ArrayList<Pair<ViewerSink, Message>>(4)
+        val bridge = ArrayList<Pair<BridgeLink, BridgeMessage>>(2)
+
+        fun add(sink: ViewerSink, message: Message) {
+            messages.add(sink to message)
+        }
+
+        fun add(link: BridgeLink, message: BridgeMessage) {
+            bridge.add(link to message)
+        }
+
+        val isEmpty: Boolean get() = messages.isEmpty() && bridge.isEmpty()
+    }
+
     private val mutex = Mutex()
+
+    /** Serialises delivery so each session sees the frames of one change before those of the next. */
+    private val outbox = Mutex()
+
     private var link: BridgeLink? = null
 
     /** Mod registry raw ID to display-dictionary biome index, from the Hello of the current connection. */
@@ -68,6 +93,14 @@ class BridgeHub(private val synthetic: SyntheticWorld, private val content: Rele
 
     /** Returns why the Hello cannot be served, or `null` when the connection is now the live source. */
     suspend fun attach(link: BridgeLink, hello: BridgeMessage.Hello): String? {
+        // **The version, before the count.** State IDs are indices into the registry, and two versions
+        // that register the same number of states still number them differently - so a count that
+        // matches proves nothing about what an ID means. A torch on a wall is the shape of it: one ID
+        // either side of `wall_torch` is the standing `torch`, and every block drawn with an ID off by
+        // one is a neighbouring state of itself, which looks like a picture that is almost right.
+        if (hello.gameVersion != content.gameVersion) {
+            return "the mod runs ${hello.gameVersion}, the release dictionary is for ${content.gameVersion}"
+        }
         if (hello.blockStateCount != content.blockStateCount.toLong()) {
             return "the mod has ${hello.blockStateCount} block states, the release dictionary has ${content.blockStateCount}"
         }
@@ -119,16 +152,18 @@ class BridgeHub(private val synthetic: SyntheticWorld, private val content: Rele
 
     /** Applies one message from the connected mod; a [ProtocolException] means the connection is unusable. */
     suspend fun onMessage(message: BridgeMessage) {
+        val deliveries = Deliveries()
         mutex.withLock {
             val biomeMap = biomeMap ?: throw ProtocolException.Invalid("the mod sent ${message::class.simpleName} before Hello")
             when (message) {
-                is BridgeMessage.Snapshot -> snapshot(message, biomeMap)
-                is BridgeMessage.Delta -> delta(message)
-                is BridgeMessage.Light -> light(message)
-                is BridgeMessage.Lifecycle -> lifecycle(message)
+                is BridgeMessage.Snapshot -> snapshot(message, biomeMap, deliveries)
+                is BridgeMessage.Delta -> delta(message, deliveries)
+                is BridgeMessage.Light -> light(message, deliveries)
+                is BridgeMessage.Lifecycle -> lifecycle(message, deliveries)
                 else -> throw ProtocolException.Invalid("the mod sends only Snapshot, Delta, Light and Lifecycle")
             }
         }
+        deliver(deliveries)
     }
 
     override suspend fun subscribe(sink: ViewerSink, generation: Long, dimension: Int, columns: List<Column>) {
@@ -138,10 +173,12 @@ class BridgeHub(private val synthetic: SyntheticWorld, private val content: Rele
         }
         if (!online) return synthetic.subscribe(sink, generation, dimension, columns)
         var problem: String? = null
+        val deliveries = Deliveries()
         mutex.withLock {
-            if (link == null) return@withLock
+            val link = link ?: return@withLock
             val interest = interests.getOrPut(sink) { Interest(dimension, HashSet()) }
             val wanted = columns.mapTo(HashSet()) { BridgeMessage.packColumn(it.x, it.z) }
+            // A column that leaves the interest is dropped here and nowhere else: the browser owns what it keeps.
             interest.columns.retainAll(wanted)
             interest.columns.addAll(wanted)
             interest.held.retainAll { it.column in wanted }
@@ -151,49 +188,67 @@ class BridgeHub(private val synthetic: SyntheticWorld, private val content: Rele
                 problem = "the gateway would watch ${union.size} columns, more than ${BridgeCodec.MAX_WATCHED_COLUMNS}"
                 return@withLock
             }
-            updateWatches()
+            updateWatches(deliveries)
             for (column in columns) {
-                sink.send(ChunkLifecycle(dimension, column.x, column.z, ChunkState.HOT))
+                deliveries.add(sink, ChunkLifecycle(dimension, column.x, column.z, ChunkState.HOT))
                 for (sectionY in sectionYs) {
                     val section = Section(column.x, sectionY, column.z)
                     if (section in interest.held || section in interest.waiting) continue
                     interest.waiting.add(section)
-                    link?.send(BridgeMessage.SectionRequest(section.x, section.y, section.z))
+                    deliveries.add(link, BridgeMessage.SectionRequest(section.x, section.y, section.z))
                 }
             }
         }
+        deliver(deliveries)
         problem?.let { sink.close(it) }
     }
 
     override suspend fun resyncSection(sink: ViewerSink, pos: SectionPos) {
         if (mutex.withLock { link == null }) return synthetic.resyncSection(sink, pos)
-        mutex.withLock {
-            val interest = interests[sink] ?: return@withLock
+        val deliveries = mutex.withLock {
+            val interest = interests[sink] ?: return
             val section = Section(pos.x, pos.y, pos.z)
-            if (section in interest.waiting) return@withLock
+            if (section in interest.waiting) return
+            val link = link ?: return
             interest.waiting.add(section)
-            link?.send(BridgeMessage.SectionRequest(section.x, section.y, section.z))
+            Deliveries().also { it.add(link, BridgeMessage.SectionRequest(section.x, section.y, section.z)) }
         }
+        deliver(deliveries)
     }
 
     override suspend fun detach(sink: ViewerSink) {
+        val deliveries = Deliveries()
         mutex.withLock {
             viewers.remove(sink)
             interests.remove(sink)
-            updateWatches()
+            updateWatches(deliveries)
         }
+        deliver(deliveries)
     }
 
     /** Tells the mod the union of every session's columns; a smaller set stops the deltas of columns nobody sees. */
-    private suspend fun updateWatches() {
+    private fun updateWatches(deliveries: Deliveries) {
         val link = link ?: return
         val union = interests.values.flatMapTo(HashSet()) { it.columns }
         if (union == watchedColumns) return
         watchedColumns = union
-        link.send(BridgeMessage.Watches(++watchGeneration, union.sorted()))
+        deliveries.add(link, BridgeMessage.Watches(++watchGeneration, union.sorted()))
     }
 
-    private suspend fun snapshot(message: BridgeMessage.Snapshot, biomeMap: IntArray) {
+    /**
+     * Hands everything one change produced to its recipients. The mod is written first: its queue holds what the
+     * browser will be asked for next, and only the mod's own reader ever waits on it. Sessions then send in a fixed
+     * order, so no session can be starved and none of this runs under [mutex].
+     */
+    private suspend fun deliver(deliveries: Deliveries) {
+        if (deliveries.isEmpty) return
+        outbox.withLock {
+            for ((link, message) in deliveries.bridge) link.send(message)
+            for ((sink, message) in deliveries.messages) sink.send(message)
+        }
+    }
+
+    private fun snapshot(message: BridgeMessage.Snapshot, biomeMap: IntArray, deliveries: Deliveries) {
         if (message.y !in sectionYs) throw ProtocolException.Invalid("Section Y ${message.y} is outside $sectionYs")
         for (state in message.blocks.values) {
             if (state < 0 || state >= content.blockStateCount) {
@@ -219,34 +274,34 @@ class BridgeHub(private val synthetic: SyntheticWorld, private val content: Rele
             if (section.column !in interest.columns) continue
             interest.waiting.remove(section)
             interest.held.add(section)
-            sink.send(snapshot)
+            deliveries.add(sink, snapshot)
         }
     }
 
-    private suspend fun delta(message: BridgeMessage.Delta) {
+    private fun delta(message: BridgeMessage.Delta, deliveries: Deliveries) {
         val section = Section(message.x, message.y, message.z)
         val delta = BlockDelta(SectionPos(0, message.x, message.y, message.z), message.baseRevision, message.revision, message.changes)
         for ((sink, interest) in interests) {
-            if (section.column in interest.columns && section in interest.held) sink.send(delta)
+            if (section.column in interest.columns && section in interest.held) deliveries.add(sink, delta)
         }
     }
 
-    private suspend fun light(message: BridgeMessage.Light) {
+    private fun light(message: BridgeMessage.Light, deliveries: Deliveries) {
         val section = Section(message.x, message.y, message.z)
         val update = LightUpdate(SectionPos(0, message.x, message.y, message.z), message.lightRevision, message.skyLight, message.blockLight)
         for ((sink, interest) in interests) {
-            if (section.column in interest.columns && section in interest.held) sink.send(update)
+            if (section.column in interest.columns && section in interest.held) deliveries.add(sink, update)
         }
     }
 
-    private suspend fun lifecycle(message: BridgeMessage.Lifecycle) {
+    private fun lifecycle(message: BridgeMessage.Lifecycle, deliveries: Deliveries) {
         val column = BridgeMessage.packColumn(message.x, message.z)
         val lifecycle = ChunkLifecycle(0, message.x, message.z, message.state)
         for ((sink, interest) in interests) {
             if (column !in interest.columns) continue
             interest.held.removeAll { it.column == column }
             interest.waiting.removeAll { it.column == column }
-            sink.send(lifecycle)
+            deliveries.add(sink, lifecycle)
         }
     }
 }

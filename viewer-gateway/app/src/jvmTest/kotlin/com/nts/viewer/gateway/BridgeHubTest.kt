@@ -54,8 +54,11 @@ class BridgeHubTest {
     private val frames = mutableListOf<BridgeMessage>()
     private val link = BridgeLink("test", { bytes -> frames.add(BridgeCodec.decode(bytes)) }, { _ -> })
 
-    private fun hello(blockStates: Long = 7, biomes: List<String> = listOf("minecraft:plains", "minecraft:forest")) =
-        BridgeMessage.Hello(1, "1.21.11", "minecraft:overworld", -64, 384, blockStates, biomes)
+    private fun hello(
+        blockStates: Long = 7,
+        biomes: List<String> = listOf("minecraft:plains", "minecraft:forest"),
+        gameVersion: String = "1.21.11",
+    ) = BridgeMessage.Hello(1, gameVersion, "minecraft:overworld", -64, 384, blockStates, biomes)
 
     private fun sky() = LightLayer.Data(ByteArray(2048) { 0xff.toByte() })
 
@@ -78,6 +81,9 @@ class BridgeHubTest {
         assertTrue(hub.attach(link, hello(blockStates = 5)) != null)
         assertTrue(hub.attach(link, hello(biomes = listOf("minecraft:nether_wastes"))) != null)
         assertTrue(hub.attach(link, BridgeMessage.Hello(1, "1.21.11", "minecraft:overworld", 0, 256, 7, listOf("minecraft:plains"))) != null)
+        // A different version with the same state count is still a different ID space, so it is refused
+        // rather than drawn.
+        assertTrue(hub.attach(link, hello(gameVersion = "1.21.10")) != null)
         assertEquals(emptyList(), frames)
     }
 
