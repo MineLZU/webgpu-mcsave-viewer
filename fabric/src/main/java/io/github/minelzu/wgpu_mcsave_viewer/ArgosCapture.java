@@ -89,9 +89,7 @@ public final class ArgosCapture implements BridgeClient.Listener {
     public void onServerStopped(MinecraftServer stopped) {
         BridgeClient bridge = client;
         client = null;
-        if (bridge != null) {
-            bridge.close();
-        }
+        if (bridge != null) bridge.close();
         server = null;
         world = null;
         watchedColumns.clear();
@@ -113,7 +111,8 @@ public final class ArgosCapture implements BridgeClient.Listener {
         Registry<Biome> biomes = current.getRegistryManager().getOrThrow(RegistryKeys.BIOME);
         String[] names = new String[biomes.size()];
         for (int id = 0; id < names.length; id++) {
-            names[id] = biomes.getId(biomes.get(id)).toString();
+            if (biomes.getId(biomes.get(id)) != null) names[id] = biomes.getId(biomes.get(id)).toString();
+            else return null;
         }
         return BridgeWire.hello(current.getVersion(), currentWorld.getRegistryKey().getValue().toString(),
                 currentWorld.getBottomY(), currentWorld.getHeight(), Block.STATE_IDS.size(), names);
