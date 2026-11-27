@@ -186,6 +186,9 @@ impl Viewer {
             max_x: centre.x + VIEW_RADIUS,
             max_z: centre.z + VIEW_RADIUS,
         };
+        // The state keeps the same extent: eviction has to know what the view still covers, or a walk would
+        // drop the terrain under the camera for terrain left behind.
+        self.world.set_view(0, vec![range]);
         encode(&Message::Subscribe(Subscribe {
             generation: self.generation,
             dimension: 0,
