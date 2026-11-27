@@ -1,5 +1,6 @@
 import init, { Viewer } from "./wasm/viewer_web.js";
 import { fetchVerified } from "./content";
+import { Connection } from "./connection";
 import { install_fps_counter } from "./fps";
 
 const canvas = document.querySelector<HTMLCanvasElement>("#view")!;
@@ -27,40 +28,20 @@ async function start() {
   const viewer = await Viewer.create(canvas);
   window.addEventListener("resize", () => fitCanvas(viewer));
 
-  const socket = new WebSocket(`${location.protocol === "https:" ? "wss" : "ws"}://${location.host}/viewer`);
-  socket.binaryType = "arraybuffer";
-  let ready = false;
-  const flush = () => viewer.take_outgoing().forEach((bytes) => socket.send(bytes));
-
-  socket.onmessage = async (event) => {
-    let result: string;
-    try {
-      result = viewer.handle_frame(new Uint8Array(event.data as ArrayBuffer));
-    } catch (error) {
-      show(`协议错误：${error}`);
-      socket.close(1002, "protocol error");
-      return;
-    }
-    flush();
-    if (result !== "session") return;
-    ready = false;
-    show("正在下载字典与资源…");
-    try {
-      const [dictionary, assets] = await Promise.all([
-        fetchVerified(viewer.dictionary_hash()!),
-        fetchVerified(viewer.assets_hash()!, (loaded) => show(`正在下载资源… ${(loaded / 1048576).toFixed(1)} MiB`)),
-      ]);
-      show("正在烘焙方块模型…");
-      viewer.load_content(dictionary, assets);
-    } catch (error) {
-      show(`资源加载失败：${error instanceof Error ? error.message : error}`);
-      socket.close(1000, "content unavailable");
-      return;
-    }
-    ready = true;
-    socket.send(viewer.subscribe());
-  };
-  socket.onclose = (event) => show(`连接已关闭（${event.code}${event.reason ? `：${event.reason}` : ""}）`);
+  const connection = new Connection({
+    viewer,
+    fetchContent: (dictionaryHash, assetsHash) =>
+      Promise.all([
+        fetchVerified(dictionaryHash),
+        fetchVerified(assetsHash, (loaded) => show(`正在下载资源… ${(loaded / 1048576).toFixed(1)} MiB`)),
+      ]),
+    loadContent: (dictionary, assets) => viewer.load_content(dictionary, assets),
+    onFrame: () => viewer.take_outgoing().forEach((bytes) => connection.send(bytes)),
+    status: show,
+    schedule: (callback, delay) => window.setTimeout(callback, delay),
+    cancel: (handle) => window.clearTimeout(handle),
+  });
+  connection.connect();
 
   // Click to capture the mouse; WASD/Space/Ctrl move, the mouse turns.
   const held = new Set<string>();
@@ -89,9 +70,9 @@ async function start() {
       turn.pitch,
     );
     turn = { yaw: 0, pitch: 0 };
-    if (crossed && ready && socket.readyState === WebSocket.OPEN) socket.send(viewer.subscribe());
+    if (crossed) connection.subscribe();
     viewer.frame();
-    if (ready) show(viewer.status());
+    if (connection.subscribed) show(viewer.status());
     fps.frame();
     requestAnimationFrame(loop);
   };
