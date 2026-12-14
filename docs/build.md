@@ -2,6 +2,22 @@
 
 记录实际执行范围；规划中的运行验收条件见各主题文档，不代表已经通过。
 
+## 模组世界：运行时注册表与模组 JAR 资源（2026-12-14）
+
+| 命令 | 退出码 | 耗时 | 结果 |
+|---|---|---|---|
+| `viewer-gateway\gradlew.bat :protocol:jvmTest :app:jvmTest :assets-tool:test --console=plain` | 0 | 7 s（大部分增量） | `protocol` 11、`app` 17（`BridgeHubTest` 10、`OutboundQueueTest` 6、`Sha256Test` 1）、`assets-tool` 6，共 34 个测试，0 失败 |
+| `fabric\gradlew.bat build` | 0 | 10 s | 编译通过；只做了 Java 侧补丁，未跑客户端 |
+| `assets-tool --mods fabric/run/mods --version 1.21.11 --assets-only --out target/modded-export` | 0 | 18 s | 8,526 个资源文件（原版 4,771 加模组 JAR 内容），`manifest.json` 记录 `mod_jars` 与各自 SHA-1；未写 `dictionary.json` |
+| `cargo test -p viewer-web --test render` | 0 | 21 s（含编译） | 1 个测试通过（`build_state_table` 用自定义命名空间模型，1 个状态 2 个方块） |
+| `cargo fmt --all -- --check` | 0 | — | 无差异 |
+| `cargo clippy --workspace --all-targets -- -D warnings` | 0 | 11 s | 只有 `wgpu-mc` 既有的 unused dependency 警告 |
+| `web-client` 下 `npm run build` | 0 | 3 s | 无改动 |
+
+端到端用临时 fixture 模组验证：`fixture:ruby_block`（`assets/fixture/blockstates/ruby_block.json` → `models/block/cube_all` → `textures/block/ruby_block.png`，16×16 红色），由 `javac` 对着 Loom 开发类路径编译后放入 `fabric/run/mods/`。Fabric 开发服加载后经 `/bridge` 送运行时字典，浏览器状态为 `1.21.11 · 29672 状态 · 8526 资源 · 3 无模型 | 1944 个 Section，0 待烘焙`；RCON `fill 5 -35 2 11 -10 2 fixture:ruby_block`（182 块）后截图出现暗红色墙面，证明模组 JAR 的 blockstate、模型和贴图经 `assets-tool --mods` → 网关 → 浏览器完整生效。首次加载 fixture 因方块 id 未设置抛 `NullPointerException: Block id not set`，补 `registryKey` 后恢复。截图：`target/e2e/modded-block4.png`。
+
+未做：客户端与 NeoForge、模型缺失时的占位网格（当前缺模型状态映射为空气并计入「无模型」）、模组方块实体与模组客户端渲染代码。
+
 ## P2：慢消费者、断线恢复与内存预算（2026-11-27）
 
 Java 为 `C:\Program Files\Eclipse Adoptium\jdk-27.0.1.0-hotspot`，Gradle 在 `viewer-gateway/` 下执行。
