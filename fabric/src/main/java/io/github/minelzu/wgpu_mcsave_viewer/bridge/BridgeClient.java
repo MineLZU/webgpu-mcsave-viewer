@@ -11,6 +11,7 @@ import java.util.concurrent.ArrayBlockingQueue;
 import java.util.concurrent.CompletionStage;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
+import java.util.List;
 import java.util.concurrent.TimeUnit;
 import java.util.function.Supplier;
 
@@ -34,7 +35,7 @@ public final class BridgeClient implements AutoCloseable {
     private static final long RECONNECT_MILLIS = 2000;
 
     private final URI uri;
-    private final Supplier<byte[]> hello;
+    private final Supplier<List<byte[]>> handshake;
     private final Listener listener;
     private final ArrayBlockingQueue<byte[]> outbound = new ArrayBlockingQueue<>(QUEUE_CAPACITY);
     private final HttpClient http = HttpClient.newBuilder().connectTimeout(CONNECT_TIMEOUT).build();
@@ -49,9 +50,9 @@ public final class BridgeClient implements AutoCloseable {
     private volatile boolean closing;
     private final ByteArrayOutputStream incoming = new ByteArrayOutputStream();
 
-    public BridgeClient(URI uri, Supplier<byte[]> hello, Listener listener) {
+    public BridgeClient(URI uri, Supplier<List<byte[]>> handshake, Listener listener) {
         this.uri = uri;
-        this.hello = hello;
+        this.handshake = handshake;
         this.listener = listener;
         this.writer = new Thread(this::writeLoop, "argos-bridge-writer");
         this.writer.setDaemon(true);
@@ -116,8 +117,10 @@ public final class BridgeClient implements AutoCloseable {
                         }
                         socket = webSocket;
                         outbound.clear();
-                        byte[] first = hello.get();
-                        outbound.offer(first);
+                        List<byte[]> frames = handshake.get();
+                        for (byte[] frame : frames) {
+                            outbound.offer(frame);
+                        }
                     });
         } catch (RuntimeException failed) {
             ProjectArgos.LOGGER.debug("bridge connect failed", failed);

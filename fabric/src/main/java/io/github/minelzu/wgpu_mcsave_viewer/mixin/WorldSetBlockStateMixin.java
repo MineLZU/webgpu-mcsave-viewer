@@ -14,10 +14,8 @@ import org.spongepowered.asm.mixin.injection.callback.CallbackInfoReturnable;
 public abstract class WorldSetBlockStateMixin {
     @Inject(method = "setBlockState(Lnet/minecraft/util/math/BlockPos;Lnet/minecraft/block/BlockState;II)Z",
             at = @At("RETURN"))
-    private void argos$recordBlockChange(BlockPos pos, BlockState state, int flags, int maxUpdateDepth,
-                                         CallbackInfoReturnable<Boolean> cir) {
-        if (cir.getReturnValueZ()) {
-            ArgosCapture.get().onBlockChanged((World) (Object) this, pos);
-        }
+    private void argos$recordBlockChange(BlockPos pos, BlockState state,
+                                         int flags, int maxUpdateDepth, CallbackInfoReturnable<Boolean> cir) {
+        if (cir.getReturnValueZ()) ArgosCapture.get().onBlockChanged((World) (Object) this, pos);
     }
 }

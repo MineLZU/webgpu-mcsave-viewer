@@ -31,17 +31,6 @@ const val MAX_SUBSCRIBED_COLUMNS = 33 * 33
  * sequence continuous, so the connection is closed for a fresh `Hello` rather than left with a gap.
  */
 class ViewerSession(private val socket: DefaultWebSocketServerSession, private val config: GatewayConfig) : ViewerSink {
-    private val hello = Hello(
-        protocolVersion = ProtocolCodec.PROTOCOL_VERSION,
-        sessionId = Random.nextLong(),
-        gameVersion = config.content.gameVersion,
-        dictionaryHash = config.content.dictionary.sha256.hexToByteArray(),
-        assetsHash = config.content.assets.sha256.hexToByteArray(),
-        blockStateCount = config.content.blockStateCount.toLong(),
-        biomeCount = config.content.biomeIds.size.toLong(),
-        dimensions = config.world.dimensions,
-    )
-    private val sessionBounds = SessionBounds(hello)
     private var subscription: Subscribe? = null
 
     private val outbound = OutboundQueue { reason ->
@@ -58,13 +47,30 @@ class ViewerSession(private val socket: DefaultWebSocketServerSession, private v
     suspend fun run() {
         val writer = socket.launch { outbound.drain { socket.send(Frame.Binary(true, it)) } }
         try {
+            // The dictionary in effect is fixed for this session: the hash sent in Hello names exactly the file
+            // whose counts below are used, even if a mod replaces the dictionary a moment later.
+            val dictionary = config.content.current()
+            if (dictionary == null) {
+                return closeWith(CloseReason.Codes.GOING_AWAY, "no dictionary yet; waiting for a capture mod")
+            }
+            val hello = Hello(
+                protocolVersion = ProtocolCodec.PROTOCOL_VERSION,
+                sessionId = Random.nextLong(),
+                gameVersion = dictionary.gameVersion ?: config.content.gameVersion,
+                dictionaryHash = dictionary.file.sha256.hexToByteArray(),
+                assetsHash = config.content.assets.sha256.hexToByteArray(),
+                blockStateCount = dictionary.blockStateCount.toLong(),
+                biomeCount = dictionary.biomeIds.size.toLong(),
+                dimensions = config.world.dimensions,
+            )
+            val bounds = SessionBounds(hello)
             send(hello)
             for (frame in socket.incoming) {
                 if (frame !is Frame.Binary) {
                     return closeWith(CloseReason.Codes.CANNOT_ACCEPT, "display protocol frames are binary")
                 }
                 val message = try {
-                    ProtocolCodec.decode(frame.readBytes()).also(sessionBounds::check)
+                    ProtocolCodec.decode(frame.readBytes()).also(bounds::check)
                 } catch (exception: ProtocolException) {
                     return closeWith(CloseReason.Codes.PROTOCOL_ERROR, exception.message.orEmpty())
                 }

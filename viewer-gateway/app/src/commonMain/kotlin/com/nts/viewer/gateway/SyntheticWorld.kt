@@ -17,7 +17,7 @@ import kotlin.math.sin
  * over dirt, stone and bedrock, with oak trees, in a plains/forest overworld. Every block and biome is looked up
  * by name in the release dictionary, so the IDs are the real ones of that release. It is not a world save.
  */
-class SyntheticWorld(private val content: ReleaseContent, val minY: Int = -64, val height: Int = 384) : WorldSource {
+class SyntheticWorld(private val content: DictionaryContent, val minY: Int = -64, val height: Int = 384) : WorldSource {
     private val air = content.state("minecraft:air").toLong()
     private val bedrock = content.state("minecraft:bedrock").toLong()
     private val stone = content.state("minecraft:stone").toLong()

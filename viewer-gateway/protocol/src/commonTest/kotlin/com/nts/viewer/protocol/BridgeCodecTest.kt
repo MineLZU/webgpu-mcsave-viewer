@@ -19,8 +19,28 @@ class BridgeCodecTest {
 
     @Test
     fun helloCarriesTheIdentifiersTheGatewayMaps() {
-        val hello = BridgeMessage.Hello(1, "1.21.11", "minecraft:overworld", -64, 384, 29671, listOf("minecraft:plains", "minecraft:desert"))
+        val hello = BridgeMessage.Hello(2, "1.21.11", "minecraft:overworld", -64, 384, 29671, listOf("minecraft:plains", "minecraft:desert"))
         assertEquals(hello, roundTrip(hello))
+    }
+
+    @Test
+    fun dictionaryChunksRoundTrip() {
+        val chunk = BridgeMessage.DictionaryChunk(5, 1, byteArrayOf(2, 3, 4))
+        val decoded = roundTrip(chunk) as BridgeMessage.DictionaryChunk
+        assertEquals(5, decoded.totalBytes)
+        assertEquals(1, decoded.offset)
+        assertContentEquals(byteArrayOf(2, 3, 4), decoded.data)
+    }
+
+    @Test
+    fun dictionaryChunkMustStayInBounds() {
+        assertFailsWith<ProtocolException.Invalid> { BridgeCodec.encode(BridgeMessage.DictionaryChunk(4, 3, byteArrayOf(1, 2))) }
+        assertFailsWith<ProtocolException.Invalid> { BridgeCodec.encode(BridgeMessage.DictionaryChunk(0, 0, byteArrayOf(1))) }
+        assertFailsWith<ProtocolException.Invalid> { BridgeCodec.encode(BridgeMessage.DictionaryChunk(BridgeCodec.MAX_DICTIONARY_BYTES + 1, 0, byteArrayOf(1))) }
+        assertFailsWith<ProtocolException.Invalid> { BridgeCodec.encode(BridgeMessage.DictionaryChunk(4, 0, ByteArray(0))) }
+        // Wire-level: total 5, offset 4, two data bytes -> offset + size exceeds total.
+        val bad = byteArrayOf(0x02, 5, 0, 0, 0, 4, 0, 0, 0, 1, 2)
+        assertFailsWith<ProtocolException.Invalid> { BridgeCodec.decode(bad) }
     }
 
     @Test

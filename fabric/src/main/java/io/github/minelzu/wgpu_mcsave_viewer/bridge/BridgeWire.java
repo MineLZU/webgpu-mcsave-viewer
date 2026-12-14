@@ -12,9 +12,10 @@ import java.util.Map;
  * the gateway sends back (watched columns and Section requests).
  */
 public final class BridgeWire {
-    public static final int PROTOCOL_VERSION = 1;
+    public static final int PROTOCOL_VERSION = 2;
 
     private static final int HELLO = 0x01;
+    private static final int DICTIONARY_CHUNK = 0x02;
     private static final int SNAPSHOT = 0x03;
     private static final int DELTA = 0x04;
     private static final int LIGHT = 0x05;
@@ -23,6 +24,16 @@ public final class BridgeWire {
     private static final int SECTION_REQUEST = 0x82;
 
     private BridgeWire() {
+    }
+
+    /** One slice of the runtime dictionary JSON; chunks precede Hello and cover it in order. */
+    public static byte[] dictionaryChunk(int totalBytes, int offset, byte[] data) {
+        Ctx ctx = new Ctx();
+        ctx.u8(DICTIONARY_CHUNK);
+        ctx.u32(totalBytes);
+        ctx.u32(offset);
+        ctx.raw(data);
+        return ctx.bytes();
     }
 
     public static byte[] hello(String gameVersion, String dimensionId, int minY, int height,

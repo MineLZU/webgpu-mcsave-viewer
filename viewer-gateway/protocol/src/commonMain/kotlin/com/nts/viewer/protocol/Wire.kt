@@ -47,6 +47,10 @@ internal class Reader(private val bytes: ByteArray) {
         }
     }
 
+    /** Bytes left after the cursor, for messages whose payload runs to the end of the frame. */
+    fun remaining(): Int = bytes.size - offset
+    fun rest(): ByteArray = take(remaining())
+
     fun finish() {
         val count = bytes.size - offset
         if (count != 0) throw ProtocolException.TrailingBytes(count)

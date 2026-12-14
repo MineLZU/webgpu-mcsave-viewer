@@ -2,6 +2,7 @@ package io.github.minelzu.wgpu_mcsave_viewer;
 
 import io.github.minelzu.wgpu_mcsave_viewer.bridge.BridgeClient;
 import io.github.minelzu.wgpu_mcsave_viewer.bridge.BridgeWire;
+import io.github.minelzu.wgpu_mcsave_viewer.bridge.RegistryDictionary;
 import java.net.URI;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
@@ -39,6 +40,7 @@ public final class ArgosCapture implements BridgeClient.Listener {
     private static final int BIOME_CELLS = 4 * 4 * 4;
     private static final byte[] FULL_SKY_LIGHT = filled(0xff);
     private static final byte[] NO_BLOCK_LIGHT = new byte[ChunkNibbleArray.BYTES_LENGTH];
+    private static final int DICTIONARY_CHUNK_BYTES = 256 * 1024;
 
     public static ArgosCapture get() {
         return INSTANCE;
@@ -54,6 +56,8 @@ public final class ArgosCapture implements BridgeClient.Listener {
     private volatile ServerWorld world;
     private volatile BridgeClient client;
     private volatile int airState;
+    /** Runtime dictionary JSON; built once per server run when the first connection hellos. */
+    private volatile byte[] dictionary;
 
     /** Columns the gateway watches; written by the bridge reader thread. */
     private final Set<Long> watchedColumns = ConcurrentHashMap.newKeySet();
@@ -79,8 +83,9 @@ public final class ArgosCapture implements BridgeClient.Listener {
         server = started;
         world = started.getOverworld();
         airState = Block.STATE_IDS.getRawId(Blocks.AIR.getDefaultState());
+        dictionary = null;
         URI uri = URI.create(System.getProperty("argos.bridge.url", "ws://127.0.0.1:8765/bridge"));
-        BridgeClient bridge = new BridgeClient(uri, this::hello, this);
+        BridgeClient bridge = new BridgeClient(uri, this::handshake, this);
         client = bridge;
         bridge.start();
         ProjectArgos.LOGGER.info("capturing {} for the viewer bridge at {}", world.getRegistryKey().getValue(), uri);
@@ -92,6 +97,7 @@ public final class ArgosCapture implements BridgeClient.Listener {
         if (bridge != null) bridge.close();
         server = null;
         world = null;
+        dictionary = null;
         watchedColumns.clear();
         dirtyBlocks.clear();
         dirtyLight.clear();
@@ -102,11 +108,19 @@ public final class ArgosCapture implements BridgeClient.Listener {
         lightRevisions.clear();
     }
 
-    private byte[] hello() {
+    /** Dictionary chunks followed by Hello; written on every (re)connect, dictionary built once. */
+    private List<byte[]> handshake() {
         MinecraftServer current = server;
         ServerWorld currentWorld = world;
         if (current == null || currentWorld == null) {
             throw new IllegalStateException("the bridge cannot say hello before the server started");
+        }
+        byte[] bytes = dictionaryBytes(current);
+        List<byte[]> frames = new ArrayList<>();
+        for (int offset = 0; offset < bytes.length; offset += DICTIONARY_CHUNK_BYTES) {
+            int length = Math.min(DICTIONARY_CHUNK_BYTES, bytes.length - offset);
+            frames.add(BridgeWire.dictionaryChunk(bytes.length, offset,
+                    java.util.Arrays.copyOfRange(bytes, offset, offset + length)));
         }
         Registry<Biome> biomes = current.getRegistryManager().getOrThrow(RegistryKeys.BIOME);
         String[] names = new String[biomes.size()];
@@ -114,8 +128,22 @@ public final class ArgosCapture implements BridgeClient.Listener {
             if (biomes.getId(biomes.get(id)) != null) names[id] = biomes.getId(biomes.get(id)).toString();
             else return null;
         }
-        return BridgeWire.hello(current.getVersion(), currentWorld.getRegistryKey().getValue().toString(),
-                currentWorld.getBottomY(), currentWorld.getHeight(), Block.STATE_IDS.size(), names);
+        frames.add(BridgeWire.hello(current.getVersion(), currentWorld.getRegistryKey().getValue().toString(),
+                currentWorld.getBottomY(), currentWorld.getHeight(), Block.STATE_IDS.size(), names));
+        return frames;
+    }
+
+    private byte[] dictionaryBytes(MinecraftServer current) {
+        byte[] cached = dictionary;
+        if (cached != null && current == server) {
+            return cached;
+        }
+        synchronized (this) {
+            if (dictionary == null || current != server) {
+                dictionary = RegistryDictionary.buildBytes(current);
+            }
+            return dictionary;
+        }
     }
 
     // ---- events from the game -----------------------------------------------------------------

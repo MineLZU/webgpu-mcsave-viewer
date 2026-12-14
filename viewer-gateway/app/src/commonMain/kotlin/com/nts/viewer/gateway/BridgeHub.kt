@@ -16,6 +16,10 @@ import com.nts.viewer.protocol.SectionSnapshot
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 
+/** Default world height when no synthetic world exists to take it from: the vanilla overworld. */
+private const val DEFAULT_MIN_Y = -64
+private const val DEFAULT_HEIGHT = 384
+
 /**
  * One connection of the capture mod. The gateway only ever writes to it and closes it; the transport details stay
  * in [Server], so the hub itself can be tested without a socket.
@@ -44,10 +48,14 @@ class BridgeLink(
  * keep up costs its own queue and never stalls the mod's reader or another session. Deliveries are serialised by
  * [outbox] so that two sessions, or a subscription racing a delta, cannot interleave their frames.
  */
-class BridgeHub(private val synthetic: SyntheticWorld, private val content: ReleaseContent) : WorldSource {
-    override val dimensions: List<Dimension> get() = synthetic.dimensions
+class BridgeHub(private val synthetic: SyntheticWorld?, private val content: ContentStore) : WorldSource {
+    private val minY = synthetic?.minY ?: DEFAULT_MIN_Y
+    private val height = synthetic?.height ?: DEFAULT_HEIGHT
 
-    override val sectionYs: IntRange get() = synthetic.sectionYs
+    override val dimensions: List<Dimension> = synthetic?.dimensions
+        ?: listOf(Dimension("minecraft:overworld", DEFAULT_MIN_Y, DEFAULT_HEIGHT.toLong()))
+
+    override val sectionYs: IntRange get() = synthetic?.sectionYs ?: (minY / 16 until (minY + height) / 16)
 
     private data class Section(val x: Int, val y: Int, val z: Int) {
         val column: Long get() = BridgeMessage.packColumn(x, z)
@@ -84,6 +92,9 @@ class BridgeHub(private val synthetic: SyntheticWorld, private val content: Rele
     /** Mod registry raw ID to display-dictionary biome index, from the Hello of the current connection. */
     private var biomeMap: IntArray? = null
 
+    /** The block state count of the dictionary the current connection installed. */
+    private var stateCount: Int = 0
+
     private val interests = LinkedHashMap<ViewerSink, Interest>()
 
     /** Every open browser session, served by [synthetic] or not: a source switch has to end all of them. */
@@ -91,38 +102,51 @@ class BridgeHub(private val synthetic: SyntheticWorld, private val content: Rele
     private var watchedColumns: Set<Long> = emptySet()
     private var watchGeneration = 0
 
-    /** Returns why the Hello cannot be served, or `null` when the connection is now the live source. */
-    suspend fun attach(link: BridgeLink, hello: BridgeMessage.Hello): String? {
-        // **The version, before the count.** State IDs are indices into the registry, and two versions
-        // that register the same number of states still number them differently - so a count that
-        // matches proves nothing about what an ID means. A torch on a wall is the shape of it: one ID
-        // either side of `wall_torch` is the standing `torch`, and every block drawn with an ID off by
-        // one is a neighbouring state of itself, which looks like a picture that is almost right.
+    /**
+     * Validates the mod's dictionary and Hello and makes the connection the live source. Returns why it cannot be
+     * served, or `null` when the dictionary is installed and the connection is now the live source.
+     */
+    suspend fun attach(link: BridgeLink, hello: BridgeMessage.Hello, dictionaryBytes: ByteArray): String? {
+        if (hello.protocolVersion != BridgeCodec.PROTOCOL_VERSION) {
+            return "the mod speaks bridge protocol ${hello.protocolVersion}, the gateway speaks ${BridgeCodec.PROTOCOL_VERSION}"
+        }
         if (hello.gameVersion != content.gameVersion) {
-            return "the mod runs ${hello.gameVersion}, the release dictionary is for ${content.gameVersion}"
+            return "the mod runs ${hello.gameVersion}, the release assets are for ${content.gameVersion}"
         }
-        if (hello.blockStateCount != content.blockStateCount.toLong()) {
-            return "the mod has ${hello.blockStateCount} block states, the release dictionary has ${content.blockStateCount}"
+        val dictionary = try {
+            DictionaryContent(
+                ContentFile(dictionaryBytes, sha256Hex(dictionaryBytes), "application/json"),
+            )
+        } catch (exception: Exception) {
+            return "the mod dictionary is invalid: ${exception.message}"
         }
-        if (hello.minY != synthetic.minY || hello.height != synthetic.height) {
-            return "the mod world is Y ${hello.minY}..${hello.minY + hello.height}, the release assumes ${synthetic.minY}..${synthetic.minY + synthetic.height}"
+        if (dictionary.gameVersion != hello.gameVersion) {
+            return "the mod dictionary is for ${dictionary.gameVersion}, the mod runs ${hello.gameVersion}"
         }
-        if (hello.dimensionId != synthetic.dimensions.first().id) {
-            return "the mod captures ${hello.dimensionId}, the release serves ${synthetic.dimensions.first().id}"
+        if (hello.blockStateCount != dictionary.blockStateCount.toLong()) {
+            return "the mod Hello has ${hello.blockStateCount} block states, its dictionary has ${dictionary.blockStateCount}"
+        }
+        if (hello.minY != minY || hello.height != height) {
+            return "the mod world is Y ${hello.minY}..${hello.minY + hello.height}, the gateway assumes ${minY}..${minY + height}"
+        }
+        if (hello.dimensionId != dimensions.first().id) {
+            return "the mod captures ${hello.dimensionId}, the release serves ${dimensions.first().id}"
         }
         val byRawId = IntArray(hello.biomeIds.size)
         for (raw in hello.biomeIds.indices) {
-            val index = content.biomeIds.indexOf(hello.biomeIds[raw])
-            if (index < 0) return "biome ${hello.biomeIds[raw]} is not in the release dictionary"
+            val index = dictionary.biomeIds.indexOf(hello.biomeIds[raw])
+            if (index < 0) return "biome ${hello.biomeIds[raw]} is not in the mod dictionary"
             byRawId[raw] = index
         }
 
         var previous: BridgeLink? = null
         var stale: List<ViewerSink> = emptyList()
         mutex.withLock {
+            content.install(dictionary)
             previous = this.link
             this.link = link
             biomeMap = byRawId
+            stateCount = dictionary.blockStateCount
             watchedColumns = emptySet()
             watchGeneration = 0
             stale = viewers.toList()
@@ -141,6 +165,8 @@ class BridgeHub(private val synthetic: SyntheticWorld, private val content: Rele
             if (this.link !== link) return@withLock
             this.link = null
             biomeMap = null
+            stateCount = 0
+            content.restoreBase()
             watchedColumns = emptySet()
             watchGeneration = 0
             stale = viewers.toList()
@@ -171,7 +197,12 @@ class BridgeHub(private val synthetic: SyntheticWorld, private val content: Rele
             viewers.add(sink)
             link != null
         }
-        if (!online) return synthetic.subscribe(sink, generation, dimension, columns)
+        if (!online) {
+            val fallback = synthetic
+            if (fallback != null) return fallback.subscribe(sink, generation, dimension, columns)
+            sink.close("the gateway has no dictionary until a capture mod connects")
+            return
+        }
         var problem: String? = null
         val deliveries = Deliveries()
         mutex.withLock {
@@ -204,7 +235,10 @@ class BridgeHub(private val synthetic: SyntheticWorld, private val content: Rele
     }
 
     override suspend fun resyncSection(sink: ViewerSink, pos: SectionPos) {
-        if (mutex.withLock { link == null }) return synthetic.resyncSection(sink, pos)
+        if (mutex.withLock { link == null }) {
+            synthetic?.resyncSection(sink, pos)
+            return
+        }
         val deliveries = mutex.withLock {
             val interest = interests[sink] ?: return
             val section = Section(pos.x, pos.y, pos.z)
@@ -251,8 +285,8 @@ class BridgeHub(private val synthetic: SyntheticWorld, private val content: Rele
     private fun snapshot(message: BridgeMessage.Snapshot, biomeMap: IntArray, deliveries: Deliveries) {
         if (message.y !in sectionYs) throw ProtocolException.Invalid("Section Y ${message.y} is outside $sectionYs")
         for (state in message.blocks.values) {
-            if (state < 0 || state >= content.blockStateCount) {
-                throw ProtocolException.Invalid("block state $state is outside the release dictionary")
+            if (state < 0 || state >= stateCount) {
+                throw ProtocolException.Invalid("block state $state is outside the mod dictionary ($stateCount states)")
             }
         }
         val biomes = LongArray(ProtocolCodec.BIOME_CELLS) { cell ->

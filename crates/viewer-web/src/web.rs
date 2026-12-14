@@ -162,16 +162,22 @@ impl Viewer {
         )
         .map_err(js_error)?;
         terrain.mark_dirty(self.world.held_sections());
-        self.content = Some((
-            format!(
-                "{} · {} 状态 · {} 资源 · {} 无模型",
-                dictionary.game_version,
-                dictionary.block_states.len(),
-                assets.len(),
-                terrain.table.unmodelled
-            ),
+        let mut summary = format!(
+            "{} · {} 状态 · {} 资源 · {} 无模型",
+            dictionary.game_version,
+            dictionary.block_states.len(),
             assets.len(),
-        ));
+            terrain.table.unmodelled
+        );
+        if let Some(missing) = &terrain.table.first_missing {
+            let message = format!(
+                "viewer-web: state {} ({}) has no model and is drawn as air",
+                missing.id, missing.block
+            );
+            web_sys::console::warn_1(&JsValue::from_str(&message));
+            summary.push_str(&format!("（首个 #{} {}）", missing.id, missing.block));
+        }
+        self.content = Some((summary, assets.len()));
         self.terrain = Some(terrain);
         Ok(())
     }

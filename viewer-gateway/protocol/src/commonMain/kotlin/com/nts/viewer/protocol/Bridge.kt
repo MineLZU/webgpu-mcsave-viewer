@@ -9,6 +9,16 @@ package com.nts.viewer.protocol
  * connection, named by [Hello.dimensionId].
  */
 sealed interface BridgeMessage {
+    /**
+     * One chunk of the capture mod's runtime dictionary JSON. Frames with this tag precede [Hello] on a bridge
+     * connection, cover `0 until totalBytes` in order, and all share [totalBytes].
+     */
+    data class DictionaryChunk(
+        val totalBytes: Long,
+        val offset: Long,
+        val data: ByteArray,
+    ) : BridgeMessage
+
     /** First message of a connection: what this server holds and how to read its identifiers. */
     data class Hello(
         val protocolVersion: Int,
@@ -71,10 +81,12 @@ sealed interface BridgeMessage {
 }
 
 object BridgeCodec {
-    const val PROTOCOL_VERSION: Int = 1
+    const val PROTOCOL_VERSION: Int = 2
     const val MAX_WATCHED_COLUMNS: Int = 33 * 33
+    const val MAX_DICTIONARY_BYTES: Long = 64L * 1024 * 1024
 
     private const val HELLO = 0x01
+    private const val DICTIONARY_CHUNK = 0x02
     private const val SNAPSHOT = 0x03
     private const val DELTA = 0x04
     private const val LIGHT = 0x05
@@ -84,9 +96,21 @@ object BridgeCodec {
 
     private fun invalid(reason: String): Nothing = throw ProtocolException.Invalid(reason)
 
+    private fun checkDictionaryChunk(totalBytes: Long, offset: Long, size: Int) {
+        if (totalBytes < 1 || totalBytes > MAX_DICTIONARY_BYTES) invalid("dictionary size $totalBytes is outside 1..=$MAX_DICTIONARY_BYTES")
+        if (offset < 0 || size < 1 || offset + size > totalBytes) invalid("dictionary chunk offset $offset with $size bytes is outside 0..$totalBytes")
+    }
+
     fun encode(message: BridgeMessage): ByteArray {
         val writer = Writer()
         when (message) {
+            is BridgeMessage.DictionaryChunk -> {
+                checkDictionaryChunk(message.totalBytes, message.offset, message.data.size)
+                writer.u8(DICTIONARY_CHUNK)
+                writer.u32(message.totalBytes)
+                writer.u32(message.offset)
+                writer.bytes(message.data)
+            }
             is BridgeMessage.Hello -> {
                 if (message.protocolVersion != PROTOCOL_VERSION) invalid("bridge version ${message.protocolVersion} is not $PROTOCOL_VERSION")
                 if (message.biomeIds.isEmpty() || message.biomeIds.size > 0xffff) invalid("${message.biomeIds.size} biomes is outside 1..=65535")
@@ -145,6 +169,13 @@ object BridgeCodec {
     fun decode(bytes: ByteArray): BridgeMessage {
         val reader = Reader(bytes)
         val message = when (val tag = reader.u8()) {
+            DICTIONARY_CHUNK -> {
+                val totalBytes = reader.u32()
+                val offset = reader.u32()
+                val data = reader.rest()
+                checkDictionaryChunk(totalBytes, offset, data.size)
+                BridgeMessage.DictionaryChunk(totalBytes, offset, data)
+            }
             HELLO -> {
                 val version = reader.u16()
                 if (version != PROTOCOL_VERSION) invalid("bridge version $version is not $PROTOCOL_VERSION")

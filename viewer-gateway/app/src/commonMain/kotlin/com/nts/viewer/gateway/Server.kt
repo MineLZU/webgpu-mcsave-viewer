@@ -25,7 +25,7 @@ import kotlin.time.Duration.Companion.seconds
 
 /** What one gateway serves: the release export, the terrain source, its bridge, and optionally the web client. */
 class GatewayConfig(
-    val content: ReleaseContent,
+    val content: ContentStore,
     val world: WorldSource,
     val bridge: BridgeHub,
     val webDirectory: Path?,
@@ -53,10 +53,9 @@ fun Application.gateway(config: GatewayConfig) {
         pingPeriodMillis = 20.seconds.inWholeMilliseconds
         maxFrameSize = 1L shl 20
     }
-    val byHash = listOf(config.content.dictionary, config.content.assets).associateBy { it.sha256 }
     routing {
         get("/content/{hash}") {
-            val contentFile = byHash[call.parameters["hash"]?.lowercase()]
+            val contentFile = config.content.file(call.parameters["hash"] ?: "")
                 ?: return@get call.respondBytes(ByteArray(0), status = HttpStatusCode.NotFound)
             call.response.header(HttpHeaders.CacheControl, "public, max-age=31536000, immutable")
             call.respondBytes(contentFile.bytes, ContentType.parse(contentFile.contentType))
@@ -96,12 +95,52 @@ private suspend fun DefaultWebSocketServerSession.bridge(hub: BridgeHub) {
         closeTransport = { reason -> close(CloseReason(CloseReason.Codes.VIOLATED_POLICY, reason.take(120))) },
     )
     try {
-        val hello = (incoming.receive() as? Frame.Binary)?.let { BridgeCodec.decode(it.readBytes()) }
-        if (hello !is BridgeMessage.Hello) {
-            link.close("a bridge connection starts with Hello")
-            return
+        val chunks = ArrayList<ByteArray>()
+        var total = -1L
+        var received = 0L
+        var hello: BridgeMessage.Hello? = null
+        while (hello == null) {
+            val frame = incoming.receive()
+            if (frame !is Frame.Binary) {
+                link.close("bridge frames are binary")
+                return
+            }
+            when (val message = BridgeCodec.decode(frame.readBytes())) {
+                is BridgeMessage.DictionaryChunk -> {
+                    if (total < 0) {
+                        total = message.totalBytes
+                    } else if (message.totalBytes != total) {
+                        link.close("dictionary chunks disagree on the total size")
+                        return
+                    }
+                    if (message.offset != received) {
+                        link.close("dictionary chunk at ${message.offset}, expected $received")
+                        return
+                    }
+                    chunks.add(message.data)
+                    received += message.data.size
+                }
+                is BridgeMessage.Hello -> {
+                    if (total < 0 || received != total) {
+                        link.close("the mod sent $received of $total dictionary bytes before Hello")
+                        return
+                    }
+                    hello = message
+                }
+                else -> {
+                    link.close("a bridge connection starts with dictionary chunks and Hello")
+                    return
+                }
+            }
         }
-        hub.attach(link, hello)?.let { reason ->
+        val dictionary = ByteArray(received.toInt()).also { bytes ->
+            var at = 0
+            for (chunk in chunks) {
+                chunk.copyInto(bytes, at)
+                at += chunk.size
+            }
+        }
+        hub.attach(link, hello, dictionary)?.let { reason ->
             link.close(reason)
             return
         }

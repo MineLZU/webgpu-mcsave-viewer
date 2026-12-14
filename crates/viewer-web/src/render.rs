@@ -62,6 +62,12 @@ fn tint_of(block: &str) -> Tint {
     }
 }
 
+/// The first non-air dictionary state that resolved to no model, so the browser can name what is missing.
+pub struct MissingState {
+    pub id: usize,
+    pub block: String,
+}
+
 /// What each dictionary state ID draws as, indexed by state ID.
 pub struct StateTable {
     /// Air, or the baked `BlockstateKey`; a state whose model failed to bake is drawn as air.
@@ -69,13 +75,15 @@ pub struct StateTable {
     pub tints: Vec<Tint>,
     /// States drawn with no model at all: every air state, and states whose model failed to bake.
     pub unmodelled: usize,
+    /// The first state that failed to resolve and is not air; `None` when every non-air state drew.
+    pub first_missing: Option<MissingState>,
 }
 
 const AIR_BLOCKS: [&str; 3] = ["minecraft:air", "minecraft:cave_air", "minecraft:void_air"];
 
 /// Bakes every block of `dictionary` into the engine's registry and atlas, then resolves every state to
 /// its key and records each key's face flags from its model's cull bits.
-pub fn build_state_table(wm: &WmRenderer, dictionary: &Dictionary) -> StateTable {
+pub fn build_state_table(wm: &WmRenderer, dictionary: &Dictionary) -> Result<StateTable, String> {
     let mut blocks: Vec<&str> = dictionary
         .block_states
         .iter()
@@ -104,49 +112,61 @@ pub fn build_state_table(wm: &WmRenderer, dictionary: &Dictionary) -> StateTable
         .expect("WmRenderer::init creates the block atlas");
     let mut flags: Vec<(u32, FaceFlags)> = Vec::new();
     let mut unmodelled = 0;
-    let states = dictionary
-        .block_states
-        .iter()
-        .map(|state| {
-            let resolved = (!AIR_BLOCKS.contains(&state.block.as_str()))
-                .then(|| manager.blocks.get_full(&state.block))
-                .flatten()
-                .and_then(|(index, _, block)| {
-                    let values: Vec<(String, StateValue)> = state
-                        .properties
-                        .iter()
-                        .map(|(name, value)| (name.clone(), StateValue::String(value.clone())))
-                        .collect();
-                    let key = values.iter().map(|(name, value)| (name.as_str(), value));
-                    block
-                        .get_model_by_key(key, &*wm.mc.resource_provider, atlas, 0)
-                        .map(|(mesh, augment)| (index, mesh, augment))
-                });
-            match resolved {
-                Some((index, mesh, augment)) => {
-                    let key = BlockstateKey {
-                        block: index as u16,
-                        augment,
-                    };
-                    let packed = ((index as u32) << 16) | augment as u32;
-                    flags.push((
-                        packed,
-                        FaceFlags {
-                            occlusion: cull_to_java_mask(mesh.cull),
-                            shades: true,
-                            blocks_motion: true,
-                            ..FaceFlags::default()
-                        },
+    let mut first_missing: Option<MissingState> = None;
+    let mut states = Vec::with_capacity(dictionary.block_states.len());
+    for (id, state) in dictionary.block_states.iter().enumerate() {
+        let is_air = AIR_BLOCKS.contains(&state.block.as_str());
+        let resolved = (!is_air)
+            .then(|| manager.blocks.get_full(&state.block))
+            .flatten()
+            .and_then(|(index, _, block)| {
+                let values: Vec<(String, StateValue)> = state
+                    .properties
+                    .iter()
+                    .map(|(name, value)| (name.clone(), StateValue::String(value.clone())))
+                    .collect();
+                let key = values.iter().map(|(name, value)| (name.as_str(), value));
+                block
+                    .get_model_by_key(key, &*wm.mc.resource_provider, atlas, 0)
+                    .map(|(mesh, augment)| (index, mesh, augment))
+            });
+        match resolved {
+            Some((index, mesh, augment)) => {
+                if index > u16::MAX as usize {
+                    return Err(format!(
+                        "dictionary state {id} ({}) resolves to block index {index}, but the terrain \
+                         mesher addresses blocks with 16 bits",
+                        state.block
                     ));
-                    ChunkBlockState::State(key)
                 }
-                None => {
-                    unmodelled += 1;
-                    ChunkBlockState::Air
-                }
+                let key = BlockstateKey {
+                    block: index as u16,
+                    augment,
+                };
+                let packed = ((index as u32) << 16) | augment as u32;
+                flags.push((
+                    packed,
+                    FaceFlags {
+                        occlusion: cull_to_java_mask(mesh.cull),
+                        shades: true,
+                        blocks_motion: true,
+                        ..FaceFlags::default()
+                    },
+                ));
+                states.push(ChunkBlockState::State(key));
             }
-        })
-        .collect();
+            None => {
+                unmodelled += 1;
+                if !is_air && first_missing.is_none() {
+                    first_missing = Some(MissingState {
+                        id,
+                        block: state.block.clone(),
+                    });
+                }
+                states.push(ChunkBlockState::Air);
+            }
+        }
+    }
     drop((manager, atlases));
     let mut manager = wm.mc.block_manager.write();
     flags.into_iter().for_each(|(key, face_flags)| {
@@ -157,11 +177,12 @@ pub fn build_state_table(wm: &WmRenderer, dictionary: &Dictionary) -> StateTable
         .iter()
         .map(|state| tint_of(&state.block))
         .collect();
-    StateTable {
+    Ok(StateTable {
         states,
         tints,
         unmodelled,
-    }
+        first_missing,
+    })
 }
 
 const TERRAIN_TEMPLATE: &str = include_str!("../shaders/terrain.wgsl");
@@ -438,7 +459,7 @@ impl TerrainRenderer {
         });
         let wm = Arc::new(WmRenderer::new(gpu, resources));
         wm.init();
-        let table = build_state_table(&wm, dictionary);
+        let table = build_state_table(&wm, dictionary)?;
         let colors = BiomeColors::new(dictionary, &assets);
         let scene = wm
             .ensure_scene(wgpu_mc::wgpu::Extent3d {

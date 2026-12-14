@@ -14,14 +14,15 @@ import com.nts.viewer.protocol.SectionSnapshot
 import kotlinx.coroutines.runBlocking
 import kotlin.test.Test
 import kotlin.test.assertEquals
-import kotlin.test.fail
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
+import kotlin.test.fail
 
 /** The hub's forwarding rules, without a socket: what a browser asks for, and what the mod's messages reach. */
 class BridgeHubTest {
     private val dictionary = """
-        {"block_states":[
+        {"format":1,"game_version":"1.21.11",
+         "block_states":[
           ["minecraft:air",{}],
           ["minecraft:bedrock",{}],
           ["minecraft:stone",{}],
@@ -33,12 +34,15 @@ class BridgeHubTest {
                    "minecraft:grass_block":4,"minecraft:oak_log":5,"minecraft:oak_leaves":6},
          "biomes":[{"id":"minecraft:plains"},{"id":"minecraft:forest"}]}
     """.trimIndent()
-    private val content = ReleaseContent(
-        "1.21.11",
-        ContentFile(dictionary.encodeToByteArray(), "0".repeat(64), "application/json"),
-        ContentFile(ByteArray(0), "1".repeat(64), "application/zip"),
+    private val dictionaryBytes = dictionary.encodeToByteArray()
+    private val content = ContentStore(
+        ReleaseContent(
+            "1.21.11",
+            ContentFile(dictionaryBytes, sha256Hex(dictionaryBytes), "application/json"),
+            ContentFile(ByteArray(0), "1".repeat(64), "application/zip"),
+        ),
     )
-    private val synthetic = SyntheticWorld(content)
+    private val synthetic = SyntheticWorld(runBlocking { content.current()!! })
     private val hub = BridgeHub(synthetic, content)
     private val sent = mutableListOf<Message>()
     private var closed: String? = null
@@ -58,7 +62,11 @@ class BridgeHubTest {
         blockStates: Long = 7,
         biomes: List<String> = listOf("minecraft:plains", "minecraft:forest"),
         gameVersion: String = "1.21.11",
-    ) = BridgeMessage.Hello(1, gameVersion, "minecraft:overworld", -64, 384, blockStates, biomes)
+        protocolVersion: Int = BridgeCodec.PROTOCOL_VERSION,
+    ) = BridgeMessage.Hello(protocolVersion, gameVersion, "minecraft:overworld", -64, 384, blockStates, biomes)
+
+    private suspend fun attach(hello: BridgeMessage.Hello, bytes: ByteArray = dictionaryBytes) =
+        hub.attach(link, hello, bytes)
 
     private fun sky() = LightLayer.Data(ByteArray(2048) { 0xff.toByte() })
 
@@ -78,18 +86,62 @@ class BridgeHubTest {
 
     @Test
     fun aHelloMustMatchTheReleaseDictionary() = runBlocking {
-        assertTrue(hub.attach(link, hello(blockStates = 5)) != null)
-        assertTrue(hub.attach(link, hello(biomes = listOf("minecraft:nether_wastes"))) != null)
-        assertTrue(hub.attach(link, BridgeMessage.Hello(1, "1.21.11", "minecraft:overworld", 0, 256, 7, listOf("minecraft:plains"))) != null)
+        assertTrue(attach(hello(blockStates = 5)) != null)
+        assertTrue(attach(hello(biomes = listOf("minecraft:nether_wastes"))) != null)
+        assertTrue(attach(BridgeMessage.Hello(BridgeCodec.PROTOCOL_VERSION, "1.21.11", "minecraft:overworld", 0, 256, 7, listOf("minecraft:plains"))) != null)
         // A different version with the same state count is still a different ID space, so it is refused
         // rather than drawn.
-        assertTrue(hub.attach(link, hello(gameVersion = "1.21.10")) != null)
+        assertTrue(attach(hello(gameVersion = "1.21.10")) != null)
+        assertTrue(attach(hello(protocolVersion = 1)) != null)
+        assertTrue(attach(hello(), "{not json".encodeToByteArray()) != null)
         assertEquals(emptyList(), frames)
     }
 
     @Test
+    fun aModDictionaryWithModdedStatesBecomesTheServedDictionary() = runBlocking {
+        val modded = dictionary.replace(
+            "\"minecraft:oak_leaves\"",
+            "\"mymod:gem\"",
+        ).replace(
+            "\"persistent\":\"true\",\"distance\":\"1\"",
+            "\"powered\":\"true\"",
+        ).replace(
+            "\"minecraft:oak_leaves\":6",
+            "\"mymod:gem\":6",
+        ).encodeToByteArray()
+        assertNull(attach(hello(), modded))
+        val installed = content.current()!!
+        assertEquals(sha256Hex(modded), installed.file.sha256)
+        assertEquals(7, installed.blockStateCount)
+        assertEquals(6, installed.state("mymod:gem", mapOf("powered" to "true")))
+        // The file stays downloadable by its hash so an open browser can finish loading it.
+        assertEquals(installed.file, content.file(installed.file.sha256))
+
+        hub.subscribe(sink, 1L, 0, listOf(Column(0, 0)))
+        hub.onMessage(snapshot().copy(blocks = Paletted.Single(6)))
+        assertEquals(Paletted.Single(6), sent.filterIsInstance<SectionSnapshot>().last().blocks)
+        try {
+            hub.onMessage(snapshot().copy(blocks = Paletted.Single(8)))
+            fail("expected the hub to reject a state outside the mod dictionary")
+        } catch (expected: ProtocolException.Invalid) {
+            // expected
+        }
+    }
+
+    @Test
+    fun detachingTheModRestoresTheReleaseDictionary() = runBlocking {
+        val modded = dictionary.replace("\"minecraft:oak_leaves\"", "\"mymod:gem\"")
+            .replace("\"persistent\":\"true\",\"distance\":\"1\"", "\"powered\":\"true\"")
+            .replace("\"minecraft:oak_leaves\":6", "\"mymod:gem\":6")
+            .encodeToByteArray()
+        assertNull(attach(hello(), modded))
+        hub.detach(link)
+        assertEquals(content.current()?.file?.sha256, sha256Hex(dictionaryBytes))
+    }
+
+    @Test
     fun subscribingAsksTheModForEverySectionOfTheColumnAndWatchesIt() = runBlocking {
-        assertNull(hub.attach(link, hello()))
+        assertNull(attach(hello()))
         hub.subscribe(sink, 1L, 0, listOf(Column(2, -3)))
         val watches = frames.filterIsInstance<BridgeMessage.Watches>().single()
         assertEquals(listOf(BridgeMessage.packColumn(2, -3)), watches.columns)
@@ -101,7 +153,7 @@ class BridgeHubTest {
 
     @Test
     fun aSnapshotAnswersTheRequestWithDictionaryBiomeIds() = runBlocking {
-        assertNull(hub.attach(link, hello()))
+        assertNull(attach(hello()))
         hub.subscribe(sink, 1L, 0, listOf(Column(0, 0)))
         hub.onMessage(snapshot(biome = 1))
         val answer = sent.filterIsInstance<SectionSnapshot>().last()
@@ -111,7 +163,7 @@ class BridgeHubTest {
 
     @Test
     fun deltasAndLightsReachOnlySectionsTheBrowserHolds() = runBlocking {
-        assertNull(hub.attach(link, hello()))
+        assertNull(attach(hello()))
         hub.subscribe(sink, 1L, 0, listOf(Column(0, 0)))
         hub.onMessage(BridgeMessage.Delta(0, 0, 0, 3, 4, listOf(BlockChange(0, 1))))
         assertTrue(sent.none { it is LightUpdate })
@@ -125,7 +177,7 @@ class BridgeHubTest {
 
     @Test
     fun aBiomeOutsideTheModsHelloIsRejected() = runBlocking {
-        assertNull(hub.attach(link, hello()))
+        assertNull(attach(hello()))
         hub.subscribe(sink, 1L, 0, listOf(Column(0, 0)))
         assertInvalid { hub.onMessage(snapshot(biome = 9)) }
         assertInvalid { hub.onMessage(snapshot().copy(blocks = Paletted.Single(7))) }
@@ -144,13 +196,13 @@ class BridgeHubTest {
     fun loadingAModEndsTheSyntheticSessions() = runBlocking {
         hub.subscribe(sink, 1L, 0, listOf(Column(0, 0)))
         assertEquals(null, closed)
-        assertNull(hub.attach(link, hello()))
+        assertNull(attach(hello()))
         assertEquals("the capture mod connected; reload the page", closed)
     }
 
     @Test
     fun unloadingAColumnForgetsWhatWasHeld() = runBlocking {
-        assertNull(hub.attach(link, hello()))
+        assertNull(attach(hello()))
         hub.subscribe(sink, 1L, 0, listOf(Column(0, 0)))
         hub.onMessage(snapshot())
         hub.onMessage(BridgeMessage.Lifecycle(0, 0, ChunkState.UNLOADED))

@@ -39,21 +39,29 @@ fun Path.digest(algorithm: String): String {
  * `downloads.server` are read, with the fork's own [MinecraftDownload] serializer.
  */
 suspend fun MinecraftDistributionMetadataApi.officialFiles(gameVersion: String, cacheDirectory: Path): OfficialFiles {
+    val versionDirectory = Files.createDirectories(cacheDirectory.resolve(gameVersion))
+    return OfficialFiles(
+        gameVersion,
+        verifiedDownload(officialDownload(gameVersion, "client"), versionDirectory.resolve("client.jar")),
+        verifiedDownload(officialDownload(gameVersion, "server"), versionDirectory.resolve("server.jar")),
+    )
+}
+
+/** The official client JAR only, for exports that need just its assets and never run the data generator. */
+suspend fun MinecraftDistributionMetadataApi.officialClient(gameVersion: String, cacheDirectory: Path): Path {
+    val versionDirectory = Files.createDirectories(cacheDirectory.resolve(gameVersion))
+    return verifiedDownload(officialDownload(gameVersion, "client"), versionDirectory.resolve("client.jar"))
+}
+
+private suspend fun MinecraftDistributionMetadataApi.officialDownload(gameVersion: String, side: String): MinecraftDownload {
     val minecraftVersionReference = versionManifest().versions.singleOrNull { it.id == gameVersion }
         ?: error("Version Manifest V2 has no release $gameVersion")
     val metadata = download(minecraftVersionReference.url).execute { httpResponse -> httpResponse.bodyAsText() }
     val downloads = Json.parseToJsonElement(metadata).jsonObject["downloads"]?.jsonObject
         ?: error("Version metadata of $gameVersion has no downloads")
-    fun officialDownload(side: String): MinecraftDownload = Json { ignoreUnknownKeys = true }.decodeFromJsonElement(
+    return Json { ignoreUnknownKeys = true }.decodeFromJsonElement(
         MinecraftDownload.serializer(),
         downloads[side] ?: error("Version metadata of $gameVersion has no $side download"),
-    )
-    val versionDirectory = cacheDirectory.resolve(gameVersion)
-    Files.createDirectories(versionDirectory)
-    return OfficialFiles(
-        gameVersion,
-        verifiedDownload(officialDownload("client"), versionDirectory.resolve("client.jar")),
-        verifiedDownload(officialDownload("server"), versionDirectory.resolve("server.jar")),
     )
 }
 
